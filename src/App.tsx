@@ -1,0 +1,52 @@
+import type { ComponentType } from "react";
+import Layout from "./components/Layout";
+import { ButtonLink } from "./components/ui";
+import { usePath } from "./lib/router";
+import Auth from "./pages/Auth";
+import Chat from "./pages/Chat";
+import { Archive, Chats, Inbox, Profile, Sent, Settings } from "./pages/Dashboard";
+import Gift from "./pages/Gift";
+import Home from "./pages/Home";
+import Legal from "./pages/Legal";
+import Search from "./pages/Search";
+import Send from "./pages/Send";
+
+const routes: Record<string, ComponentType> = {
+  "/": Home,
+  "/login": () => <Auth mode="login" />,
+  "/register": () => <Auth mode="register" />,
+  "/send": Send,
+  "/gift/demo": Gift,
+  "/search": Search,
+  "/inbox": Inbox,
+  "/sent": Sent,
+  "/chats": Chats,
+  "/chat/demo": Chat,
+  "/archive": Archive,
+  "/profile": Profile,
+  "/settings": Settings,
+  "/terms": () => <Legal slug="terms" />,
+  "/privacy": () => <Legal slug="privacy" />,
+  "/guidelines": () => <Legal slug="guidelines" />,
+  "/cookies": () => <Legal slug="cookies" />,
+  "/reporting": () => <Legal slug="reporting" />,
+};
+
+function NotFound() {
+  return (
+    <div className="mx-auto max-w-md px-4 py-20 text-center">
+      <h1 className="font-display text-4xl text-blush-700">Nothing here</h1>
+      <p className="mt-2 text-ink/70">This page doesn't exist.</p>
+      <div className="mt-6"><ButtonLink to="/">Back home</ButtonLink></div>
+    </div>
+  );
+}
+
+export default function App() {
+  const Page = routes[usePath()] ?? NotFound;
+  return (
+    <Layout>
+      <Page />
+    </Layout>
+  );
+}

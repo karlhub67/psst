@@ -1,0 +1,8 @@
+# Copy to .dev.vars for LOCAL development only. Never commit .dev.vars.
+# Generate each value with: openssl rand -base64 32
+APP_ENCRYPTION_KEY=replace-me
+SEARCH_HMAC_KEY=replace-me
+SESSION_SECRET=replace-me
+# Cloudflare's public Turnstile test secret (always passes) for local dev only:
+TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA
+ADMIN_ACCESS_SECRET=replace-me

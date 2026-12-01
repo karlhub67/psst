@@ -1,0 +1,173 @@
+import { useState } from "react";
+import { GiftArt, designs, designName, type DesignId } from "../components/gifts";
+import { Button, ButtonLink, Card, Notice, SelectField, TextArea, TextField } from "../components/ui";
+import { categories } from "../lib/sample";
+import { Link } from "../lib/router";
+import { tokenize, validSocialUrl } from "../lib/validate";
+
+type Delivery = "link" | "user" | "search";
+type Form = {
+  name: string; birthday: string; facebook: string; instagram: string; tiktok: string;
+  hobbies: string; description: string;
+  title: string; category: string; hint: string; message: string;
+  design: DesignId; delivery: Delivery; username: string; agree: boolean;
+};
+const empty: Form = {
+  name: "", birthday: "", facebook: "", instagram: "", tiktok: "", hobbies: "", description: "",
+  title: "", category: categories[0], hint: "", message: "", design: "pink-box", delivery: "link", username: "", agree: false,
+};
+const stepNames = ["Recipient", "Details", "Message", "Gift", "Preview"];
+const MAX_MSG = 1500;
+
+function validate(step: number, f: Form): Record<string, string> {
+  const e: Record<string, string> = {};
+  if (step === 0) {
+    if (!f.name.trim()) e.name = "Enter the recipient's name.";
+    if (!validSocialUrl(f.facebook, "facebook")) e.facebook = "Use an https://facebook.com link.";
+    if (!validSocialUrl(f.instagram, "instagram")) e.instagram = "Use an https://instagram.com link.";
+    if (!validSocialUrl(f.tiktok, "tiktok")) e.tiktok = "Use an https://tiktok.com link.";
+  }
+  if (step === 2) {
+    if (!f.message.trim()) e.message = "Write your message.";
+    if (f.message.length > MAX_MSG) e.message = `Keep it under ${MAX_MSG} characters.`;
+  }
+  if (step === 4) {
+    if (f.delivery === "user" && !/^[a-zA-Z0-9_]{3,20}$/.test(f.username)) e.username = "Enter their Psst! username.";
+    if (f.delivery === "search" && tokenize(f.description + " " + f.hobbies + " " + f.name).filter((t) => t.length >= 3).length === 0)
+      e.delivery = "Searchable gifts need at least one keyword of 3+ letters in the name, hobbies, or description.";
+    if (!f.agree) e.agree = "Please confirm your message follows the guidelines.";
+  }
+  return e;
+}
+
+export default function Send() {
+  const [step, setStep] = useState(0);
+  const [f, setF] = useState<Form>(empty);
+  const [errs, setErrs] = useState<Record<string, string>>({});
+  const [done, setDone] = useState(false);
+  const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((p) => ({ ...p, [k]: v }));
+
+  const next = () => {
+    const e = validate(step, f);
+    setErrs(e);
+    if (Object.keys(e).length) return;
+    if (step === 4) setDone(true);
+    else setStep(step + 1);
+  };
+  const back = () => { setErrs({}); setStep(Math.max(0, step - 1)); };
+
+  if (done)
+    return (
+      <div className="mx-auto max-w-lg px-4 py-12 text-center">
+        <Card>
+          <GiftArt design={f.design} className="a-float mx-auto h-40 w-40" />
+          <h1 className="mt-2 font-display text-3xl text-blush-700">Your gift is wrapped!</h1>
+          <p className="mt-2 text-sm text-ink/75">Preview only: nothing was saved or sent. Once the backend is built, this step will create a private link for the recipient and a separate one for you.</p>
+          <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:justify-center">
+            <ButtonLink to="/gift/demo">Open a sample gift</ButtonLink>
+            <Button variant="outline" onClick={() => { setF(empty); setStep(0); setDone(false); }}>Wrap another</Button>
+          </div>
+        </Card>
+      </div>
+    );
+
+  return (
+    <div className="mx-auto grid max-w-5xl gap-8 px-4 py-8 md:grid-cols-[1fr_16rem]">
+      <div>
+        <h1 className="font-display text-3xl text-blush-700">Send a Secret Gift</h1>
+        <p className="text-sm text-ink/70">Someone might have a surprise waiting for them…</p>
+        <ol className="mt-5 flex justify-between gap-1" aria-label="Progress">
+          {stepNames.map((s, i) => (
+            <li key={s} aria-current={i === step ? "step" : undefined} className="flex flex-1 flex-col items-center gap-1 text-center text-xs">
+              <span className={`grid h-8 w-8 place-items-center rounded-full border-2 font-bold ${i <= step ? "border-blush-500 bg-blush-500 text-white" : "border-blush-300 bg-white text-blush-700"}`}>{i + 1}</span>
+              <span className={i === step ? "font-semibold" : "text-ink/60"}>{s}</span>
+            </li>
+          ))}
+        </ol>
+
+        <Card className="mt-6">
+          <div className="space-y-4" aria-live="polite">
+            {step === 0 && (<>
+              <h2 className="font-display text-2xl">1. Who is this for?</h2>
+              <TextField label="Recipient's name" value={f.name} onChange={(e) => set("name", e.target.value)} error={errs.name} placeholder="e.g. Maria Santos" maxLength={80} required />
+              <TextField label="Recipient's birthday" optional type="date" value={f.birthday} onChange={(e) => set("birthday", e.target.value)} />
+              <TextField label="Facebook profile link" optional value={f.facebook} onChange={(e) => set("facebook", e.target.value)} error={errs.facebook} inputMode="url" placeholder="https://facebook.com/…" />
+              <TextField label="Instagram profile link" optional value={f.instagram} onChange={(e) => set("instagram", e.target.value)} error={errs.instagram} inputMode="url" placeholder="https://instagram.com/…" />
+              <TextField label="TikTok profile link" optional value={f.tiktok} onChange={(e) => set("tiktok", e.target.value)} error={errs.tiktok} inputMode="url" placeholder="https://tiktok.com/@…" />
+            </>)}
+            {step === 1 && (<>
+              <h2 className="font-display text-2xl">2. Tell us a little about them</h2>
+              <TextField label="Hobbies / interests" optional value={f.hobbies} onChange={(e) => set("hobbies", e.target.value)} placeholder="e.g. Music, basketball, anime" maxLength={120} />
+              <TextField label="Other description / search keywords" optional value={f.description} onChange={(e) => set("description", e.target.value)} placeholder="e.g. BSIT, Section 1A, Nickname" maxLength={120}
+                hint="Only used for private matching if you choose searchable delivery. The full description is never shown publicly." />
+            </>)}
+            {step === 2 && (<>
+              <h2 className="font-display text-2xl">3. Your message</h2>
+              <TextField label="Short title" optional value={f.title} onChange={(e) => set("title", e.target.value)} maxLength={60} />
+              <SelectField label="Category" optional value={f.category} onChange={(e) => set("category", e.target.value)}>
+                {categories.map((c) => <option key={c}>{c}</option>)}
+              </SelectField>
+              <TextArea label="Your confession or message" value={f.message} onChange={(e) => set("message", e.target.value)} error={errs.message} maxLength={MAX_MSG + 200}
+                hint={`${f.message.length}/${MAX_MSG} characters`} placeholder="Write from the heart…" />
+              <TextField label="Anonymous hint" optional value={f.hint} onChange={(e) => set("hint", e.target.value)} maxLength={120} placeholder="e.g. We sit near each other in class" />
+            </>)}
+            {step === 3 && (<>
+              <h2 className="font-display text-2xl">4. Choose a gift design</h2>
+              <div role="radiogroup" aria-label="Gift design" className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                {designs.map((d) => (
+                  <label key={d.id} className={`cursor-pointer rounded-2xl border-2 p-2 text-center has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-blush-700 ${f.design === d.id ? "border-blush-500 bg-blush-50" : "border-blush-100"}`}>
+                    <input type="radio" name="design" className="sr-only" checked={f.design === d.id} onChange={() => set("design", d.id)} />
+                    <GiftArt design={d.id} className="mx-auto h-24 w-24" />
+                    <span className="text-xs font-medium">{d.name}</span>
+                  </label>
+                ))}
+              </div>
+            </>)}
+            {step === 4 && (<>
+              <h2 className="font-display text-2xl">5. Preview and delivery</h2>
+              <div className="rounded-2xl bg-blush-50 p-4 text-center">
+                <GiftArt design={f.design} className="mx-auto h-24 w-24" />
+                <p className="text-xs text-ink/60">{designName(f.design)} for <strong>{f.name || "…"}</strong> · {f.category}</p>
+                {f.title && <p className="mt-1 font-display text-lg">{f.title}</p>}
+                <p className="mt-2 whitespace-pre-wrap font-script text-sm">{f.message.slice(0, 220)}{f.message.length > 220 ? "…" : ""}</p>
+                {f.hint && <p className="mt-2 text-xs italic text-ink/70">Hint: {f.hint}</p>}
+              </div>
+              <fieldset className="space-y-2">
+                <legend className="text-sm font-semibold">How should it be delivered?</legend>
+                {([
+                  ["link", "Private gift link (default)", "You get a link to share manually. Only people with the link can open it."],
+                  ["user", "A registered Psst! user", "Deliver it straight into their inbox."],
+                  ["search", "Searchable mystery gift (opt-in)", "They can discover a generic gift card by searching your keywords, but still need a link, claim code, or account to open it."],
+                ] as [Delivery, string, string][]).map(([v, t, d]) => (
+                  <label key={v} className={`flex cursor-pointer gap-3 rounded-2xl border-2 p-3 ${f.delivery === v ? "border-blush-500 bg-blush-50" : "border-blush-100"}`}>
+                    <input type="radio" name="delivery" checked={f.delivery === v} onChange={() => set("delivery", v)} className="mt-1 h-5 w-5 accent-blush-500" />
+                    <span><span className="block text-sm font-semibold">{t}</span><span className="block text-xs text-ink/70">{d}</span></span>
+                  </label>
+                ))}
+                {errs.delivery && <p role="alert" className="text-xs font-medium text-red-700">{errs.delivery}</p>}
+              </fieldset>
+              {f.delivery === "user" && <TextField label="Their Psst! username" value={f.username} onChange={(e) => set("username", e.target.value)} error={errs.username} />}
+              <div>
+                <label className="flex items-start gap-3 text-sm">
+                  <input type="checkbox" checked={f.agree} onChange={(e) => set("agree", e.target.checked)} className="mt-1 h-5 w-5 accent-blush-500" />
+                  <span>This message follows the <Link to="/guidelines" className="underline">Community Guidelines</Link>. It has no threats, harassment, or other harmful content.</span>
+                </label>
+                {errs.agree && <p role="alert" className="mt-1 text-xs font-medium text-red-700">{errs.agree}</p>}
+              </div>
+            </>)}
+          </div>
+          <div className="mt-6 flex justify-between gap-3">
+            <Button variant="ghost" onClick={back} disabled={step === 0}>Back</Button>
+            <Button onClick={next}>{step === 4 ? "Wrap my gift" : "Next →"}</Button>
+          </div>
+        </Card>
+        <div className="mt-4"><Notice>Preview build: your answers stay in this page and are not sent anywhere.</Notice></div>
+      </div>
+
+      <aside className="hidden text-center md:block" aria-hidden="true">
+        <GiftArt design={f.design} className="a-float mx-auto h-48 w-48 drop-shadow-lg" />
+        <p className="mt-3 font-script text-ink/70">Shhh… it's a secret!</p>
+      </aside>
+    </div>
+  );
+}
