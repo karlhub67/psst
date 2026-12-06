@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Button, ButtonLink, Card, Notice, TextField, Toggle } from "../components/ui";
+import { api, refreshMe } from "../lib/api";
 import { Link, navigate } from "../lib/router";
 import { validSocialUrl } from "../lib/validate";
 
@@ -17,22 +18,51 @@ export default function Auth({ mode }: { mode: "login" | "register" }) {
 
 function Login() {
   const [err, setErr] = useState("");
-  const submit = (e: FormEvent<HTMLFormElement>) => {
+  const [busy, setBusy] = useState(false);
+  const [recover, setRecover] = useState(false);
+  const [newCode, setNewCode] = useState("");
+  const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const d = new FormData(e.currentTarget);
-    if (!String(d.get("u")).trim() || !String(d.get("p"))) return setErr("Enter your username and password.");
-    navigate("/inbox");
+    const u = String(d.get("u") ?? "").trim();
+    const p = String(d.get("p") ?? "");
+    if (!u || !p) return setErr(recover ? "Fill in every box." : "Enter your username and password.");
+    setBusy(true); setErr("");
+    try {
+      if (recover) {
+        const r = await api<{ recoveryCode: string }>("/api/auth/recover", { method: "POST", body: { username: u, code: String(d.get("c") ?? ""), password: p } });
+        setNewCode(r.recoveryCode);
+      } else {
+        await api("/api/auth/login", { method: "POST", body: { username: u, password: p } });
+      }
+      await refreshMe();
+      if (!recover) navigate("/inbox");
+    } catch (x) { setErr(x instanceof Error ? x.message : "Something went wrong."); }
+    finally { setBusy(false); }
   };
+  if (newCode)
+    return (
+      <Card>
+        <h1 className="font-display text-3xl text-blush-700">Password changed</h1>
+        <p className="mt-2 text-sm">Here is your <strong>new</strong> recovery code. Your old one no longer works. It is shown only once, so save it now.</p>
+        <p className="my-4 rounded-2xl bg-lilac-100 p-4 text-center font-mono text-lg tracking-wider">{newCode}</p>
+        <ButtonLink to="/inbox" className="w-full">Continue to my inbox</ButtonLink>
+      </Card>
+    );
   return (
     <Card>
-      <h1 className="font-display text-3xl text-blush-700">Welcome back</h1>
-      <p className="text-sm text-ink/70">Log in to see your inbox and conversations.</p>
+      <h1 className="font-display text-3xl text-blush-700">{recover ? "Use your recovery code" : "Welcome back"}</h1>
+      <p className="text-sm text-ink/70">{recover ? "Choose a new password. You'll get a new recovery code." : "Log in to see your inbox and conversations."}</p>
       <form onSubmit={submit} className="mt-5 space-y-4" noValidate>
         <TextField label="Username" name="u" autoComplete="username" />
-        <TextField label="Password" name="p" type="password" autoComplete="current-password" error={err} />
-        <Button type="submit" className="w-full">Log In (preview)</Button>
+        {recover && <TextField label="Recovery code" name="c" autoComplete="off" placeholder="XXXX-XXXX-XXXX-XXXX" />}
+        <TextField label={recover ? "New password (10+ characters)" : "Password"} name="p" type="password" autoComplete={recover ? "new-password" : "current-password"} error={err} />
+        <Button type="submit" className="w-full" disabled={busy}>{busy ? "Please wait…" : recover ? "Reset password" : "Log In"}</Button>
       </form>
-      <p className="mt-4 text-sm">Lost your password? Use your recovery code (available once accounts are live). <Link to="/register" className="font-semibold text-blush-700 underline">Create an account</Link></p>
+      <p className="mt-4 text-sm">
+        <button type="button" onClick={() => { setRecover(!recover); setErr(""); }} className="font-semibold text-blush-700 underline">{recover ? "Back to log in" : "Lost your password? Use your recovery code"}</button>
+        {" · "}<Link to="/register" className="font-semibold text-blush-700 underline">Create an account</Link>
+      </p>
     </Card>
   );
 }
@@ -40,10 +70,11 @@ function Login() {
 function Register() {
   const [f, setF] = useState({ username: "", displayName: "", password: "", facebook: "", instagram: "", tiktok: "", age: false, showLinks: true });
   const [errs, setErrs] = useState<Record<string, string>>({});
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState("");
+  const [busy, setBusy] = useState(false);
   const set = (k: keyof typeof f, v: string | boolean) => setF((p) => ({ ...p, [k]: v }));
 
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
     const x: Record<string, string> = {};
     if (!/^[a-zA-Z0-9_]{3,20}$/.test(f.username)) x.username = "3-20 letters, numbers, or underscores.";
@@ -54,17 +85,24 @@ function Register() {
     if (!validSocialUrl(f.tiktok, "tiktok")) x.tiktok = "Use an https://tiktok.com link.";
     if (!f.age) x.age = "You must confirm you are 18 or older.";
     setErrs(x);
-    if (!Object.keys(x).length) setDone(true);
+    if (Object.keys(x).length) return;
+    setBusy(true);
+    try {
+      const r = await api<{ recoveryCode: string }>("/api/auth/register", { method: "POST", body: { username: f.username, displayName: f.displayName, password: f.password, facebook: f.facebook, instagram: f.instagram, tiktok: f.tiktok, showLinks: f.showLinks, age: f.age } });
+      await refreshMe();
+      setDone(r.recoveryCode);
+    } catch (err) { setErrs({ form: err instanceof Error ? err.message : "Something went wrong." }); }
+    finally { setBusy(false); }
   };
 
   if (done)
     return (
       <Card>
         <h1 className="font-display text-3xl text-blush-700">Save your recovery code</h1>
-        <p className="mt-2 text-sm">There is no email recovery. Once accounts are live, a one-time recovery code will be shown here exactly once. If you lose both your password and your recovery code, you may lose access.</p>
-        <p className="my-4 rounded-2xl bg-lilac-100 p-4 text-center font-mono text-lg tracking-wider" aria-label="Sample recovery code">DEMO-0000-0000-0000</p>
-        <Notice tone="warn">Preview only. No account was created and this is not a real code.</Notice>
-        <div className="mt-4"><ButtonLink to="/inbox" className="w-full">Continue to sample inbox</ButtonLink></div>
+        <p className="mt-2 text-sm">There is no email recovery. This one-time recovery code is shown exactly once. If you lose both your password and this code, you lose access.</p>
+        <p className="my-4 rounded-2xl bg-lilac-100 p-4 text-center font-mono text-lg tracking-wider" aria-label="Your recovery code">{done}</p>
+        <Notice tone="warn">Save it now (screenshot or write it down). We can't show it again.</Notice>
+        <div className="mt-4"><ButtonLink to="/inbox" className="w-full">I saved it, continue</ButtonLink></div>
       </Card>
     );
 
@@ -91,7 +129,8 @@ function Register() {
           </label>
           {errs.age && <p role="alert" className="mt-1 text-xs font-medium text-red-700">{errs.age}</p>}
         </div>
-        <Button type="submit" className="w-full">Create Account (preview)</Button>
+        {errs.form && <p role="alert" className="text-sm font-medium text-red-700">{errs.form}</p>}
+        <Button type="submit" className="w-full" disabled={busy}>{busy ? "Creating…" : "Create Account"}</Button>
       </form>
       <p className="mt-4 text-sm">Already have an account? <Link to="/login" className="font-semibold text-blush-700 underline">Log in</Link></p>
     </Card>

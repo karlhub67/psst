@@ -1,8 +1,9 @@
-# Copy to .dev.vars for LOCAL development only. Never commit .dev.vars.
-# Generate each value with: openssl rand -base64 32
+# Secrets for Psst!  Copy to .dev.vars for LOCAL development only (never commit .dev.vars).
+# On Cloudflare, enter these as Worker secrets. Make each value random, 32+ characters:
+#   openssl rand -base64 32      (or any password generator)
+# A value shorter than 16 characters makes the server refuse to start on purpose.
 APP_ENCRYPTION_KEY=replace-me
 SEARCH_HMAC_KEY=replace-me
 SESSION_SECRET=replace-me
-# Cloudflare's public Turnstile test secret (always passes) for local dev only:
-TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA
+# Optional: lets you read user reports at /api/admin/reports. Leave "replace-me" to switch it off.
 ADMIN_ACCESS_SECRET=replace-me

@@ -1,6 +1,7 @@
-import type { ComponentType } from "react";
+import { useEffect, type ComponentType } from "react";
 import Layout from "./components/Layout";
 import { ButtonLink } from "./components/ui";
+import { refreshMe } from "./lib/api";
 import { usePath } from "./lib/router";
 import Auth from "./pages/Auth";
 import Chat from "./pages/Chat";
@@ -16,12 +17,10 @@ const routes: Record<string, ComponentType> = {
   "/login": () => <Auth mode="login" />,
   "/register": () => <Auth mode="register" />,
   "/send": Send,
-  "/gift/demo": Gift,
   "/search": Search,
   "/inbox": Inbox,
   "/sent": Sent,
   "/chats": Chats,
-  "/chat/demo": Chat,
   "/archive": Archive,
   "/profile": Profile,
   "/settings": Settings,
@@ -43,10 +42,16 @@ function NotFound() {
 }
 
 export default function App() {
-  const Page = routes[usePath()] ?? NotFound;
-  return (
-    <Layout>
-      <Page />
-    </Layout>
-  );
+  const path = usePath();
+  useEffect(() => { void refreshMe(); }, []);
+  const dyn = path.match(/^\/(gift|chat)\/([^/]+)$/);
+  let page;
+  if (dyn) {
+    const r = decodeURIComponent(dyn[2]);
+    page = dyn[1] === "gift" ? <Gift key={r} giftRef={r} /> : <Chat key={r} giftRef={r} />;
+  } else {
+    const Page = routes[path] ?? NotFound;
+    page = <Page />;
+  }
+  return <Layout>{page}</Layout>;
 }

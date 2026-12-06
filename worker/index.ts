@@ -1,20 +1,12 @@
 import { Hono } from "hono";
 import { secureHeaders } from "hono/secure-headers";
+import { handleApi, type Env } from "./lib/api";
 
-// Bindings (D1, secrets) are added in later phases.
-type Bindings = Record<string, never>;
-
-const app = new Hono<{ Bindings: Bindings }>();
+const app = new Hono<{ Bindings: Env }>();
 
 app.use("/api/*", secureHeaders());
-
-app.get("/api/health", (c) => c.json({ ok: true, service: "psst" }));
-
+app.all("/api/*", (c) => handleApi(c.req.raw, c.env));
 app.notFound((c) => c.json({ error: "Not found" }, 404));
-
-app.onError((_err, c) => {
-  // Never leak stack traces or internals to clients.
-  return c.json({ error: "Something went wrong" }, 500);
-});
+app.onError((_err, c) => c.json({ error: "Something went wrong" }, 500));
 
 export default app;

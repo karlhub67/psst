@@ -2,6 +2,7 @@ import { useState } from "react";
 import { GiftArt, designs, designName, type DesignId } from "../components/gifts";
 import { Button, ButtonLink, Card, Notice, SelectField, TextArea, TextField } from "../components/ui";
 import { categories } from "../lib/sample";
+import { api } from "../lib/api";
 import { Link } from "../lib/router";
 import { tokenize, validSocialUrl } from "../lib/validate";
 
@@ -44,32 +45,55 @@ export default function Send() {
   const [step, setStep] = useState(0);
   const [f, setF] = useState<Form>(empty);
   const [errs, setErrs] = useState<Record<string, string>>({});
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState<null | { recipientPath: string | null; senderPath: string; claimCode: string | null }>(null);
+  const [busy, setBusy] = useState(false);
+  const [sendErr, setSendErr] = useState("");
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((p) => ({ ...p, [k]: v }));
 
-  const next = () => {
+  const next = async () => {
     const e = validate(step, f);
     setErrs(e);
     if (Object.keys(e).length) return;
-    if (step === 4) setDone(true);
-    else setStep(step + 1);
+    if (step !== 4) { setStep(step + 1); return; }
+    setBusy(true); setSendErr("");
+    try {
+      setDone(await api("/api/gifts", { method: "POST", body: f }));
+    } catch (x) { setSendErr(x instanceof Error ? x.message : "Something went wrong."); }
+    finally { setBusy(false); }
   };
   const back = () => { setErrs({}); setStep(Math.max(0, step - 1)); };
 
-  if (done)
+  if (done) {
+    const full = (p: string) => window.location.origin + p;
+    const copy = (t: string) => { void navigator.clipboard?.writeText(t).catch(() => undefined); };
+    const rows: { label: string; value: string; note: string }[] = [];
+    if (done.recipientPath) rows.push({ label: "Link for the recipient", value: full(done.recipientPath), note: "Share this with them. Anyone with it can open the gift." });
+    rows.push({ label: "Your private link (to see replies)", value: full(done.senderPath), note: "Save this. It's the only way to read replies if you're not logged in. We can't recover it." });
+    if (done.claimCode) rows.push({ label: "Claim code", value: done.claimCode, note: "Tell the recipient this code. They need it to open a gift they find by searching." });
     return (
       <div className="mx-auto max-w-lg px-4 py-12 text-center">
         <Card>
           <GiftArt design={f.design} className="a-float mx-auto h-40 w-40" />
           <h1 className="mt-2 font-display text-3xl text-blush-700">Your gift is wrapped!</h1>
-          <p className="mt-2 text-sm text-ink/75">Preview only: nothing was saved or sent. Once the backend is built, this step will create a private link for the recipient and a separate one for you.</p>
+          {!done.recipientPath && <p className="mt-2 text-sm text-ink/75">It was delivered to their Psst! inbox.</p>}
+          <div className="mt-4 space-y-4 text-left">
+            {rows.map((r) => (
+              <div key={r.label} className="rounded-2xl bg-lilac-100 p-3">
+                <p className="text-sm font-semibold">{r.label}</p>
+                <p className="mt-1 break-all font-mono text-xs">{r.value}</p>
+                <p className="mt-1 text-xs text-ink/70">{r.note}</p>
+                <Button variant="outline" className="mt-2 min-h-9 px-4 py-1" onClick={() => copy(r.value)}>Copy</Button>
+              </div>
+            ))}
+          </div>
           <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:justify-center">
-            <ButtonLink to="/gift/demo">Open a sample gift</ButtonLink>
-            <Button variant="outline" onClick={() => { setF(empty); setStep(0); setDone(false); }}>Wrap another</Button>
+            <ButtonLink to={done.senderPath}>Open my private page</ButtonLink>
+            <Button variant="outline" onClick={() => { setF(empty); setStep(0); setDone(null); }}>Wrap another</Button>
           </div>
         </Card>
       </div>
     );
+  }
 
   return (
     <div className="mx-auto grid max-w-5xl gap-8 px-4 py-8 md:grid-cols-[1fr_16rem]">
@@ -158,10 +182,10 @@ export default function Send() {
           </div>
           <div className="mt-6 flex justify-between gap-3">
             <Button variant="ghost" onClick={back} disabled={step === 0}>Back</Button>
-            <Button onClick={next}>{step === 4 ? "Wrap my gift" : "Next →"}</Button>
+            <Button onClick={next} disabled={busy}>{busy ? "Wrapping…" : step === 4 ? "Wrap my gift" : "Next →"}</Button>
           </div>
         </Card>
-        <div className="mt-4"><Notice>Preview build: your answers stay in this page and are not sent anywhere.</Notice></div>
+        <div className="mt-4 space-y-3">{sendErr && <p role="alert" className="text-sm font-medium text-red-700">{sendErr}</p>}<Notice>Messages are encrypted on the server. Never include threats or private details about someone.</Notice></div>
       </div>
 
       <aside className="hidden text-center md:block" aria-hidden="true">

@@ -1,9 +1,9 @@
 # Psst!
 
-Send a secret. Discover a surprise. An anonymous mystery-gift messaging site built for the Cloudflare free tier.
+Send a secret. Discover a surprise. An anonymous mystery-gift messaging site built for the Cloudflare free tier (no card needed).
 
-**Status:** Phase 1 complete (frontend with sample data only). No backend features yet.
+**Status:** backend built: accounts, sending gifts (private link, to a user, or searchable), opening, anonymous replies, search + claim codes, block/report. Not deployed yet. Still missing: Turnstile, auto-delete, archive, admin screen.
 
-Stack: React + TypeScript, Vite, Tailwind, Hono on Cloudflare Workers, D1, Turnstile.
+Stack: React + TypeScript, Vite, Tailwind, Hono on Cloudflare Workers, D1.
 
-Start here: [docs/SETUP.md](docs/SETUP.md)
+Start here: [docs/SETUP.md](docs/SETUP.md) (run locally) and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) (put it online free).
