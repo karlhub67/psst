@@ -316,7 +316,7 @@ const giftName = async (env: Env, g: GiftRow): Promise<string> => {
 type Attempt = { fails: number; locked: number; unlocked: number };
 
 /** Who is trying a card password: the logged-in account, or (guests) a device cookie. Only hashes are stored. */
-async function identOf(env: Env, req: Request, user: UserRow | null, create: boolean): Promise<{ who: string | null; setCookie?: string }> {
+async function identOf(_env: Env, req: Request, user: UserRow | null, create: boolean): Promise<{ who: string | null; setCookie?: string }> {
   if (user) return { who: `u:${user.id}` };
   const dev = cookieOf(req, DEVICE_COOKIE);
   if (dev.length >= 20 && dev.length <= 80) return { who: "d:" + (await sha256Hex("device:" + dev)).slice(0, 32) };
