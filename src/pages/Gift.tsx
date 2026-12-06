@@ -1,12 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { GiftArt, designKind, type DesignId } from "../components/gifts";
+import { LockIcon } from "../components/icons";
 import { Button, Card, HeartIcon, Sparkle, TextField } from "../components/ui";
 import { api, ApiError, useLoad } from "../lib/api";
 import { navigate } from "../lib/router";
 
 const reactions = ["❤️", "😊", "🥹", "😳", "🎉"];
 type Phase = "closed" | "opening" | "open";
-type Meta = { role: "recipient" | "sender"; design: DesignId; category: string; status: string; closed: boolean };
+type Meta = {
+  role: "recipient" | "sender"; design: DesignId; category: string; status: string; closed: boolean;
+  passwordRequired: boolean; password: { type: string; hint: string } | null; locked: boolean; attemptsLeft: number;
+};
 type Opened = { title: string; message: string; hint: string; category: string; design: DesignId };
 
 export default function Gift({ giftRef }: { giftRef: string }) {
@@ -18,6 +22,8 @@ export default function Gift({ giftRef }: { giftRef: string }) {
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
   const [content, setContent] = useState<Opened | null>(null);
+  const [unlocked, setUnlocked] = useState(false);
+  const [lockedNow, setLockedNow] = useState(false);
 
   useEffect(() => {
     if (meta.data?.role === "sender") navigate(`/chat/${giftRef}`);
@@ -33,7 +39,10 @@ export default function Gift({ giftRef }: { giftRef: string }) {
   const openIt = async () => {
     setErr(""); setPhase("opening");
     try { setContent(await api<Opened>(`${base}/open`, { method: "POST" })); }
-    catch (e) { setPhase("closed"); setErr(e instanceof ApiError ? e.message : "Couldn't open the gift."); }
+    catch (e) {
+      setPhase("closed"); setErr(e instanceof ApiError ? e.message : "Couldn't open the gift.");
+      if (e instanceof ApiError && e.status === 423) setLockedNow(true);
+    }
   };
   const post = async (body: { text: string; kind: "guess" | "reaction" }, done: string) => {
     setErr("");
@@ -50,6 +59,17 @@ export default function Gift({ giftRef }: { giftRef: string }) {
         <p className="mt-2 text-sm text-ink/70">{meta.error || "Check the link or ask the sender for a new one."}</p>
       </div>
     );
+
+  if (meta.data.role === "recipient" && (lockedNow || meta.data.locked))
+    return (
+      <div className="mx-auto max-w-md px-4 py-16 text-center">
+        <GiftArt design={meta.data.design} className="mx-auto h-32 w-32 opacity-60 grayscale" />
+        <h1 className="mt-3 inline-flex items-center gap-2 font-display text-3xl text-blush-700"><LockIcon className="h-7 w-7" /> This card is locked</h1>
+        <p className="mt-2 text-sm text-ink/70">There were too many wrong password tries. It can't be opened from here anymore, and the sender can see it was locked.</p>
+      </div>
+    );
+  if (meta.data.passwordRequired && meta.data.password && !unlocked)
+    return <PasswordScreen base={base} design={meta.data.design} password={meta.data.password} attemptsLeft={meta.data.attemptsLeft} onUnlocked={() => setUnlocked(true)} onLocked={() => setLockedNow(true)} />;
 
   const design = (content?.design ?? meta.data.design) as DesignId;
   const kind = designKind(design);
@@ -108,6 +128,50 @@ export default function Gift({ giftRef }: { giftRef: string }) {
       {err && <p role="alert" className="mt-4 text-center text-sm font-medium text-red-700">{err}</p>}
       {msg && <p role="status" className="mt-4 text-center text-sm text-blush-700">{msg}</p>}
       <p className="mt-6 text-center text-xs text-ink/60">Something wrong? You can report or block from the conversation.</p>
+    </div>
+  );
+}
+
+function PasswordScreen({ base, design, password, attemptsLeft, onUnlocked, onLocked }: {
+  base: string; design: DesignId; password: { type: string; hint: string }; attemptsLeft: number; onUnlocked: () => void; onLocked: () => void;
+}) {
+  const [answer, setAnswer] = useState("");
+  const [left, setLeft] = useState(attemptsLeft);
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!answer.trim() || busy) return;
+    setErr(""); setBusy(true);
+    try {
+      const r = await api<{ ok: boolean; locked: boolean; attemptsLeft: number }>(`${base}/unlock`, { method: "POST", body: { answer } });
+      if (r.ok) { onUnlocked(); return; }
+      if (r.locked) { onLocked(); return; }
+      setLeft(r.attemptsLeft); setAnswer("");
+      setErr(`That's not it. ${r.attemptsLeft} ${r.attemptsLeft === 1 ? "try" : "tries"} left.`);
+    } catch (x) { setErr(x instanceof ApiError ? x.message : "Couldn't check that. Try again."); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="mx-auto max-w-md px-4 py-10 text-center">
+      <GiftArt design={design} className="a-float mx-auto h-36 w-36" />
+      <h1 className="mt-3 inline-flex items-center gap-2 font-display text-3xl text-blush-700"><LockIcon className="h-7 w-7" /> This card has a password</h1>
+      <Card className="mt-5 space-y-4 text-left">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-ink/60">Password type</p>
+          <p className="text-lg font-semibold">{password.type}</p>
+        </div>
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-ink/60">Hint</p>
+          <p className="rounded-2xl bg-lilac-100 px-4 py-2 text-sm">{password.hint}</p>
+        </div>
+        <form onSubmit={submit} className="space-y-3" noValidate>
+          <TextField label="Your answer" value={answer} onChange={(e) => setAnswer(e.target.value)} error={err} autoComplete="off" maxLength={80}
+            hint="Capitals, spaces and punctuation don't matter. Dates can be written any way." />
+          <Button type="submit" disabled={busy || !answer.trim()} className="w-full">{busy ? "Checking…" : "Open the card"}</Button>
+        </form>
+        <p className="text-center text-xs text-ink/60">{left} {left === 1 ? "try" : "tries"} left. After 5 wrong answers the card locks.</p>
+      </Card>
     </div>
   );
 }

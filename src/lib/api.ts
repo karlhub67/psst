@@ -42,7 +42,7 @@ export function useLoad<T>(path: string | null, refreshMs = 0) {
   return st;
 }
 
-export type Me = { id: string; username: string; displayName: string; bio: string; facebook: string; instagram: string; tiktok: string; showLinks: boolean };
+export type Me = { id: string; username: string; displayName: string; bio: string; gender: string; hobbies: string; facebook: string; instagram: string; tiktok: string; showLinks: boolean };
 type Session = { me: Me | null; loaded: boolean };
 let session: Session = { me: null, loaded: false };
 const subs = new Set<() => void>();
@@ -63,4 +63,14 @@ export function ago(ms: number): string {
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
   return `${Math.floor(s / 86400)}d ago`;
+}
+
+/** Chat-list time: clock time today, weekday this week, otherwise a short date. */
+export function listTime(ms: number): string {
+  const d = new Date(ms), now = new Date();
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(now) - day(d)) / 86400000);
+  if (diff <= 0) return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (diff < 7) return d.toLocaleDateString([], { weekday: "short" });
+  return d.toLocaleDateString([], { month: "short", day: "numeric" });
 }

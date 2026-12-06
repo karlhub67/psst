@@ -1,6 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
-import { handleApi } from "./lib/api.ts";
+import { handleApi, normalizeHandle } from "./lib/api.ts";
+import { normalizeAnswer } from "./lib/answer.ts";
+import { SCHEMA } from "./schema.ts";
+import { hmacHex } from "./lib/crypto.ts";
 const sql = new DatabaseSync(":memory:");
 const norm = (v) => v === undefined ? null : v;
 function stmt(q) { let args = []; const s = { bind: (...a) => { args = a.map(norm); return s; },
@@ -9,8 +12,8 @@ function stmt(q) { let args = []; const s = { bind: (...a) => { args = a.map(nor
 const DB = { prepare: stmt, batch: async (list) => { sql.exec("BEGIN"); try { for (const s of list) await s._run(); sql.exec("COMMIT"); } catch (e) { sql.exec("ROLLBACK"); throw e; } return []; } };
 const env = { DB, APP_ENCRYPTION_KEY: "k".repeat(32), SEARCH_HMAC_KEY: "s".repeat(32), SESSION_SECRET: "x".repeat(32), ADMIN_ACCESS_SECRET: "a".repeat(32) };
 let cookie = "";
-const call = async (method, path, body, ck = cookie) => {
-  const r = await handleApi(new Request("https://t.test" + path, { method, headers: { "content-type": "application/json", ...(ck ? { cookie: ck } : {}) }, body: body ? JSON.stringify(body) : undefined }), env);
+const call = async (method, path, body, ck = cookie, ip = "") => {
+  const r = await handleApi(new Request("https://t.test" + path, { method, headers: { "content-type": "application/json", ...(ck ? { cookie: ck } : {}), ...(ip ? { "cf-connecting-ip": ip } : {}) }, body: body ? JSON.stringify(body) : undefined }), env);
   const sc = r.headers.get("set-cookie"); if (sc && ck === cookie) cookie = sc.split(";")[0];
   return { s: r.status, b: await r.json() };
 };
@@ -41,7 +44,7 @@ assert.equal((await call("POST", `/api/ref/${rRef}/messages`, { text: "thanks!" 
 assert.equal((await call("POST", `/api/ref/${rRef}/messages`, { text: "my guess", kind: "guess" })).s, 201);
 assert.equal((await call("POST", `/api/ref/${sRef}/messages`, { text: "hi back" })).s, 201);
 assert.equal((await call("POST", `/api/ref/${sRef}/messages`, { text: "x", kind: "guess" })).s, 400);
-r = await call("GET", `/api/ref/${sRef}/thread`); assert.equal(r.b.messages.length, 3); assert.equal(r.b.messages[2].from, "me"); assert.equal(r.b.messages[0].from, "them"); assert.equal(r.b.partner, "To Maria Santos");
+r = await call("GET", `/api/ref/${sRef}/thread`); assert.equal(r.b.messages.length, 3); assert.equal(r.b.messages[2].from, "me"); assert.equal(r.b.messages[0].from, "them"); assert.equal(r.b.partner, "User001");
 const mid = r.b.messages[0].id;
 assert.equal((await call("POST", `/api/ref/${sRef}/messages/${mid}/delete`)).s, 200); // sender can't delete recipient's msg
 r = await call("GET", `/api/ref/${rRef}/thread`); assert.equal(r.b.messages[0].deleted, false);
@@ -75,6 +78,369 @@ cookie = ""; assert.equal((await call("GET", `/api/ref/${gid}/meta`)).s, 404);
 assert.equal((await call("POST", "/api/auth/login", { username: "mia_1", password: "wrongwrongwrong" })).s, 401);
 assert.equal((await call("POST", "/api/auth/login", { username: "mia_1", password: "supersecret123" })).s, 200);
 const code0 = (await call("POST", "/api/auth/recover", { username: "mia_1", code: "AAAA-AAAA-AAAA-AAAA", password: "newpassword123" })); assert.equal(code0.s, 401);
+// ---------- search v2: names, partial words, filters, privacy ----------
+const savedCookie = cookie; cookie = "";
+let ipn = 0; const nextIp = () => `10.0.0.${++ipn}`; // each search gets its own IP so rate limits don't interfere
+const find = (qs, ip = nextIp()) => call("GET", "/api/search?" + qs, null, "", ip);
+const SECRET_BITS = ["madrid", "john", "facebook", "instagram", "tiktok", "carl.madrid", "carl_j", "mad.tok", "Hello Carl", "photography"];
+const carl = await call("POST", "/api/gifts", { name: "Carl John Madrid", message: "Hello Carl, this is my secret", title: "T", hint: "H", hobbies: "photography, hiking", description: "", design: "heart-envelope", category: "Secret Crush", delivery: "search", agree: true,
+  facebook: "https://facebook.com/carl.madrid", instagram: "https://instagram.com/carl_j", tiktok: "https://tiktok.com/@mad.tok" });
+assert.equal(carl.s, 201, JSON.stringify(carl.b));
+const jose = await call("POST", "/api/gifts", { name: "José  Peña", message: "m", design: "pink-box", category: "Friendship", delivery: "search", hobbies: "Painting", agree: true });
+assert.equal(jose.s, 201, JSON.stringify(jose.b));
+// whole words match on their own, in any order, case-insensitively
+for (const q of ["carl", "CARL", "john", "madrid", "Carl John", "madrid carl", "Carl John Madrid", "  carl    john  ", "Carl J"]) {
+  r = await find("q=" + encodeURIComponent(q)); assert.equal(r.s, 200, q); assert.equal(r.b.results.length, 1, `"${q}" should find the gift`); assert.deepEqual(r.b.results[0], { design: "heart-envelope" }); assert.equal(r.b.count, 1);
+}
+// partial words (3+ letters) are prefixes
+for (const q of ["car", "mad", "madri", "Car Joh", "joh mad"]) { r = await find("q=" + q); assert.equal(r.s, 200, q); assert.equal(r.b.results.length, 1, `"${q}" should find the gift`); }
+// not substrings, not unknown words, every word must match
+for (const q of ["arl", "carlos", "madridd", "carl zzz", "zzz"]) { r = await find("q=" + q); assert.equal(r.s, 200, q); assert.equal(r.b.results.length, 0, `"${q}" should not find the gift`); }
+// too short or empty -> 400
+for (const q of ["ca", "c", "", "  ", "a b", "!!"]) assert.equal((await find("q=" + encodeURIComponent(q))).s, 400, `"${q}" should be rejected`);
+assert.equal((await find("q=" + "a".repeat(31))).s, 400);
+assert.equal((await find("q=carl+john+madrid+anna+bobby+cyde")).s, 400); // more than 5 words
+// accents and punctuation are ignored, both ways
+for (const q of ["jose", "JOSÉ", "pena", "Peña", "jos", "josé-peña"]) { r = await find("q=" + encodeURIComponent(q)); assert.equal(r.b.results.length, 1, q); assert.equal(r.b.results[0].design, "pink-box"); }
+r = await find("q=" + encodeURIComponent("cárl")); assert.equal(r.b.results.length, 1);
+// filters narrow, but never replace the name/keyword search
+assert.equal((await find("q=carl&category=" + encodeURIComponent("Secret Crush"))).b.results.length, 1);
+assert.equal((await find("q=carl&category=Friendship")).b.results.length, 0);
+assert.equal((await find("q=carl&design=heart-envelope")).b.results.length, 1);
+assert.equal((await find("q=carl&design=pink-box")).b.results.length, 0);
+assert.equal((await find("q=carl&topic=photo")).b.results.length, 1);   // sender's hobby, partial
+assert.equal((await find("q=carl&topic=hiking")).b.results.length, 1);
+assert.equal((await find("q=carl&topic=painting")).b.results.length, 0);
+assert.equal((await find("q=carl&topic=john")).b.results.length, 0);    // topic only matches sender keywords, not the recipient's name
+assert.equal((await find("q=photography")).b.results.length, 1);        // keywords are searchable on their own too
+assert.equal((await find("q=carl&category=Nope")).s, 400);
+assert.equal((await find("q=carl&design=Nope")).s, 400);
+assert.equal((await find("category=" + encodeURIComponent("Secret Crush"))).s, 400); // can't browse by filter alone
+assert.equal((await find("topic=photography")).s, 400);
+// social links never appear, can't be searched, and filters for them don't exist
+const everything = [];
+for (const qs of ["q=carl", "q=car&topic=photo", "q=carl&category=" + encodeURIComponent("Secret Crush"), "q=jose", "q=zzz", "q=ca", "q=carl&facebook=carl.madrid", "q=carl&instagram=carl_j&tiktok=x"]) { r = await find(qs); everything.push(JSON.stringify(r.b)); }
+for (const out of everything) for (const bit of SECRET_BITS) assert.ok(!out.toLowerCase().includes(bit.toLowerCase()), `search output leaked "${bit}": ${out}`);
+for (const qs of ["q=facebook", "q=instagram", "q=tiktok", "q=https", "q=www"]) assert.equal((await find(qs)).b.results.length, 0, qs); // social links are not indexed at all
+assert.equal((await find("q=carl_j")).b.results.length, 1); // only because "carl" is the recipient's name
+assert.equal((await find("q=carl&facebook=nobody")).b.results.length, 1); // unknown params are ignored, not filters
+for (const k of Object.keys((await find("q=carl")).b)) assert.ok(["results", "count"].includes(k)); // no totals, cursors, ids
+// nothing readable in the index
+const terms = sql.prepare("SELECT h,kind,src FROM gift_terms").all();
+assert.ok(terms.length > 20 && terms.every((t) => /^[0-9a-f]{64}$/.test(t.h) && ["w", "p"].includes(t.kind) && ["n", "k"].includes(t.src)));
+assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM gift_keywords").get().n, 0); // v1 table is no longer written
+// at most 10 results, newest first, no matter how many match
+for (let i = 0; i < 12; i++) assert.equal((await call("POST", "/api/gifts", { name: `Zed${i} Many`, message: "m", design: "pink-box", category: "Friendship", delivery: "search", agree: true }, "", nextIp())).s, 201);
+r = await find("q=many"); assert.equal(r.b.results.length, 10); assert.equal(r.b.count, 10); assert.ok(!("total" in r.b) && !("next" in r.b));
+// blocked and closed gifts never appear
+const sRefC = carl.b.senderPath.split("/")[2], rRefC = carl.b.recipientPath.split("/")[2];
+const sRefJ = jose.b.senderPath.split("/")[2], rRefJ = jose.b.recipientPath.split("/")[2];
+assert.equal((await find("q=jose")).b.results.length, 1);
+assert.equal((await call("POST", `/api/ref/${sRefJ}/end`, null, "", nextIp())).s, 200);            // sender closes the conversation
+for (const q of ["jose", "jos", "pena", "painting"]) assert.equal((await find("q=" + q)).b.results.length, 0, `closed gift found by ${q}`);
+assert.equal((await find("q=carl")).b.results.length, 1);
+assert.equal((await call("POST", `/api/ref/${rRefC}/block`, null, "", nextIp())).s, 200);          // recipient blocks
+for (const q of ["carl", "car", "madrid", "carl&topic=photo", "photography"]) assert.equal((await find("q=" + q)).b.results.length, 0, `blocked gift found by ${q}`);
+await call("POST", `/api/ref/${sRefC}/end`, null, "", nextIp());
+// `blocked` alone (without closed/searchable changes) also hides a gift
+await call("POST", "/api/gifts", { name: "Hidden Hank", message: "m", design: "pink-box", category: "Friendship", delivery: "search", agree: true }, "", nextIp());
+assert.equal((await find("q=hank")).b.results.length, 1);
+sql.exec("UPDATE gifts SET blocked = 1 WHERE category = 'Friendship' AND searchable = 1 AND closed = 0");
+assert.equal((await find("q=hank")).b.results.length, 0);
+// rate limits: partial-match queries are stricter than whole-word ones
+const rip = "7.7.7.7";
+await call("POST", "/api/gifts", { name: "Rate Limited Rita", message: "m", design: "pink-box", category: "Birthday Surprise", delivery: "search", agree: true }, "", nextIp());
+const codes = []; for (let i = 0; i < 14; i++) codes.push((await find("q=rit", rip)).s);
+assert.equal(codes[0], 200); assert.ok(codes.includes(429), "partial queries should be limited: " + codes.join());
+assert.ok(codes.filter((c) => c === 200).length <= 10, "at most 10 partial queries per minute: " + codes.join());
+assert.equal((await find("q=rita", rip)).s, 200); // a whole-word query from the same IP is not charged to the partial bucket
+// gifts indexed before the migration (whole-word hashes only) are still found, and by whole word only
+const legacy = await call("POST", "/api/gifts", { name: "Legacy", message: "m", design: "purple-box", category: "Friendship", delivery: "link", agree: true }, "", nextIp());
+sql.exec(`UPDATE gifts SET searchable = 1 WHERE id = '${legacy.b.id}'`);
+sql.prepare("INSERT INTO gift_keywords(gift_id,h) VALUES(?,?)").run(legacy.b.id, await hmacHex(env.SEARCH_HMAC_KEY, "oldschool"));
+for (const st of SCHEMA) sql.exec(st); // what the Worker runs on its first request after deploying the migration
+assert.equal((await find("q=oldschool")).b.results.length, 1);
+assert.equal((await find("q=oldsch")).b.results.length, 0);
+// ======================================================================================
+// Part 2-6 features: profile, display-name limit, handle filter, card password, Maybe for you, chat names
+// ======================================================================================
+cookie = savedCookie;
+const raw = async (method, path, body, ck = "", ip = "") => {
+  const rr = await handleApi(new Request("https://t.test" + path, { method, headers: { "content-type": "application/json", ...(ck ? { cookie: ck } : {}), ...(ip ? { "cf-connecting-ip": ip } : {}) }, body: body ? JSON.stringify(body) : undefined }), env);
+  return { s: rr.status, b: await rr.json(), setCookie: rr.headers.get("set-cookie") };
+};
+let ip2 = 0; const freshIp = () => `10.1.${Math.floor(++ip2 / 250)}.${ip2 % 250}`;
+const reg = async (username, displayName) => { const rr = await raw("POST", "/api/auth/register", { username, displayName, password: "supersecret123", age: true }, "", freshIp()); assert.equal(rr.s, 201, JSON.stringify(rr.b)); return rr.setCookie.split(";")[0]; };
+const send = async (body, ck = "") => { const rr = await raw("POST", "/api/gifts", { message: "secret words", design: "pink-box", category: "Friendship", delivery: "search", agree: true, ...body }, ck, freshIp()); assert.equal(rr.s, 201, JSON.stringify(rr.b)); return rr.b; };
+const devOf = (rr) => (rr.setCookie || "").split(";")[0]; // "psst_device=..."
+const refOf = (g) => g.recipientPath.split("/")[2];
+
+// ---------- answers are compared forgivingly ----------
+const same = (...xs) => { const n = xs.map(normalizeAnswer); assert.ok(n[0] !== "" && n.every((v) => v === n[0]), `should match: ${xs.join(" | ")} -> ${n.join(" | ")}`); };
+const differ = (a, b) => assert.notEqual(normalizeAnswer(a), normalizeAnswer(b), `should differ: ${a} | ${b}`);
+same("January 9 2000", "01/09/2000", "1-9-2000", "Jan 9, 2000", "9 January 2000", "2000-01-09", "9th of January, 2000", "JANUARY 09, 2000", "1.9.2000", "1/9/2000", "Enero 9, 2000".replace("Enero", "january"));
+same("25/12/2000", "12/25/2000", "December 25 2000", "25 dec 2000");   // DD/MM accepted only because 25 can't be a month
+same("13/1/1999", "1/13/1999");
+differ("01/09/2000", "09/01/2000");                                    // 01/09 is MM/DD (Jan 9), not Sept 1
+differ("January 9 2000", "January 10 2000");
+assert.equal(normalizeAnswer("02/30/2000"), "02302000");               // not a real date: compared as plain text
+assert.equal(normalizeAnswer("Feb 29 2001"), "feb292001");
+assert.equal(normalizeAnswer("Feb 29 2000"), "date:2000-02-29");       // leap year
+same("Reading Books!", "reading   books", "READING-BOOKS", "  reading, books.  ");
+same("José Peña", "jose pena", "JOSÉ-PEÑA");
+same("Hobbies: Painting", "hobbies painting");
+assert.equal(normalizeAnswer("  !!! ??? "), "");
+differ("books reading", "reading books");                              // order still matters
+differ("Maria", "Mario");
+assert.ok(!normalizeAnswer("anything goes!").includes(":"));          // text can never collide with "date:..."
+// ---------- social handles are normalized before hashing ----------
+assert.equal(normalizeHandle("facebook", "https://www.facebook.com/Carl.Madrid/?ref=x"), "carl.madrid");
+assert.equal(normalizeHandle("facebook", "facebook.com/Carl.Madrid"), "carl.madrid");
+assert.equal(normalizeHandle("facebook", "@Carl.Madrid"), "carl.madrid");
+assert.equal(normalizeHandle("facebook", "carl.madrid"), "carl.madrid");
+assert.equal(normalizeHandle("facebook", "https://m.facebook.com/profile.php?id=1234567890"), "id:1234567890");
+assert.equal(normalizeHandle("facebook", "https://fb.com/people/Carl-Madrid/100012345678/"), "id:100012345678");
+assert.equal(normalizeHandle("instagram", "https://instagram.com/Carl_J/"), "carl_j");
+assert.equal(normalizeHandle("tiktok", "https://www.tiktok.com/@Mad.Tok?lang=en"), "mad.tok");
+assert.equal(normalizeHandle("tiktok", "@mad.tok"), "mad.tok");
+assert.equal(normalizeHandle("instagram", "https://facebook.com/carl"), "");  // wrong site
+assert.equal(normalizeHandle("instagram", "https://evil.test/carl"), "");
+assert.equal(normalizeHandle("instagram", "  "), "");
+assert.equal(normalizeHandle("instagram", "bad handle!"), "");
+
+// ---------- profile: gender / hobbies / bio, partial updates, display-name limit ----------
+const nina = await reg("nina_1", "Nina Profile");
+const ninaMe = async () => (await raw("GET", "/api/me", null, nina)).b.user;
+r = await raw("PATCH", "/api/me", { displayName: "Nina Profile", gender: "Female", hobbies: "Reading, Hiking", bio: "Hi there", instagram: "https://instagram.com/nina" }, nina);
+assert.equal(r.s, 200, JSON.stringify(r.b)); assert.equal(r.b.user.gender, "Female"); assert.equal(r.b.user.hobbies, "Reading, Hiking"); assert.equal(r.b.user.bio, "Hi there"); assert.equal(r.b.user.instagram, "https://instagram.com/nina");
+assert.equal((await raw("PATCH", "/api/me", { gender: "Banana" }, nina)).s, 400);
+assert.equal((await raw("PATCH", "/api/me", { hobbies: "x".repeat(121) }, nina)).s, 400);
+assert.equal((await raw("PATCH", "/api/me", { gender: "Prefer not to say" }, nina)).b.user.gender, "Prefer not to say");
+assert.equal((await raw("PATCH", "/api/me", { gender: "" }, nina)).b.user.gender, "");
+await raw("PATCH", "/api/me", { gender: "Male" }, nina);
+// sending only one field leaves the rest alone (the Settings toggle only sends showLinks)
+r = await raw("PATCH", "/api/me", { showLinks: false }, nina); let nu = r.b.user;
+assert.equal(nu.showLinks, false); assert.equal(nu.gender, "Male"); assert.equal(nu.hobbies, "Reading, Hiking"); assert.equal(nu.bio, "Hi there"); assert.equal(nu.instagram, "https://instagram.com/nina"); assert.equal(nu.displayName, "Nina Profile");
+assert.equal((await raw("PATCH", "/api/me", { instagram: "https://evil.test/x" }, nina)).s, 400);
+assert.equal((await raw("PATCH", "/api/me", {}, "")).s, 401);
+// gender/hobbies are encrypted at rest; display_name and bio are as before
+const prow = sql.prepare("SELECT profile_enc,bio FROM users WHERE username_lc = 'nina_1'").get(); assert.match(prow.profile_enc, /^v1\./); assert.ok(!/male|reading/i.test(prow.profile_enc));
+// no endpoint shows one user's profile to another: /api/me is only ever the caller's own
+assert.equal((await raw("GET", "/api/me", null, "")).b.user, null);
+assert.equal((await raw("GET", "/api/users/nina_1", null, nina)).s, 404);
+// display names: 3 real changes a day; re-sending the same name is free
+assert.equal((await raw("PATCH", "/api/me", { displayName: "Nina Profile" }, nina)).s, 200);
+for (const n of ["Nina Two", "Nina Three", "Nina Four"]) assert.equal((await raw("PATCH", "/api/me", { displayName: n }, nina)).s, 200, n);
+r = await raw("PATCH", "/api/me", { displayName: "Nina Five" }, nina); assert.equal(r.s, 429); assert.match(r.b.error, /3 times a day/);
+assert.equal((await ninaMe()).displayName, "Nina Four");
+assert.equal((await raw("PATCH", "/api/me", { displayName: "Nina Four", bio: "still fine" }, nina)).s, 200);
+// stats
+r = await raw("GET", "/api/me/stats", null, miaCookie); assert.deepEqual(r.b, { sent: 1, received: 1, chats: 1 });
+assert.equal((await raw("GET", "/api/me/stats", null, "")).s, 401);
+
+// ---------- chat names: always User001, User000 when blocked ----------
+r = await raw("GET", "/api/chats", null, miaCookie); assert.equal(r.b.items[0].name, "User001"); assert.equal(r.b.items[0].blocked, false);
+r = await raw("GET", `/api/ref/${rRef}/thread`, null, ""); assert.equal(r.b.partner, "User000"); assert.equal(r.b.blocked, true); // that gift was blocked earlier
+r = await raw("GET", `/api/ref/${sRef}/thread`, null, ""); assert.equal(r.b.partner, "User000");
+assert.ok(!JSON.stringify(r.b).includes("Maria"));
+
+// ---------- social handle filter ----------
+const zel = await send({ name: "Zelda Handle", facebook: "https://www.facebook.com/Zelda.Handle/?ref=x", instagram: "https://instagram.com/zelda_i", tiktok: "https://tiktok.com/@zel.tok" });
+const zelLink = await send({ name: "Zelda Linkonly", delivery: "link", facebook: "https://facebook.com/zelda.linkonly" });
+const hq = (qs) => raw("GET", "/api/search?" + qs, null, "", freshIp());
+const HANDLE_BITS = ["zelda.handle", "zelda_i", "zel.tok", "facebook.com", "instagram.com", "tiktok.com"];
+for (const qs of ["q=zelda&platform=facebook&handle=zelda.handle", "q=zelda&platform=facebook&handle=%40ZELDA.Handle", "q=zelda&platform=facebook&handle=" + encodeURIComponent("https://m.facebook.com/ZELDA.handle/"),
+  "q=zel&platform=instagram&handle=zelda_i", "q=zelda&platform=tiktok&handle=" + encodeURIComponent("@zel.tok"), "q=zelda&platform=tiktok&handle=" + encodeURIComponent("https://www.tiktok.com/@zel.tok")]) {
+  r = await hq(qs); assert.equal(r.s, 200, qs); assert.equal(r.b.results.length, 1, qs); assert.deepEqual(r.b.results[0], { design: "pink-box" });
+  for (const bit of HANDLE_BITS) assert.ok(!JSON.stringify(r.b).toLowerCase().includes(bit), `leak ${bit}`);
+}
+for (const qs of ["q=zelda&platform=facebook&handle=zelda.handl", "q=zelda&platform=facebook&handle=zelda", "q=zelda&platform=instagram&handle=zelda.handle", "q=zelda&platform=tiktok&handle=zelda_i",
+  "q=zelda&platform=facebook&handle=someone.else", "q=zelda&platform=facebook&handle=zelda.linkonly"]) assert.equal((await hq(qs)).b.results.length, 0, qs); // exact only; wrong platform; link-only gifts aren't indexed
+assert.equal((await hq("q=nomatchname&platform=facebook&handle=zelda.handle")).b.results.length, 0);   // the name must match too
+assert.equal((await hq("platform=facebook&handle=zelda.handle")).s, 400);                              // never by handle alone
+assert.equal((await hq("handle=zelda.handle")).s, 400);
+assert.equal((await hq("q=zelda&platform=nope&handle=zelda.handle")).s, 400);
+assert.equal((await hq("q=zelda&handle=zelda.handle")).s, 400);
+assert.equal((await hq("q=zelda&platform=instagram&handle=" + encodeURIComponent("https://evil.test/x"))).s, 400);
+assert.equal((await hq("q=zelda&platform=facebook")).b.results.length, 1);                               // platform without a handle is ignored
+for (const k of Object.keys((await hq("q=zelda&platform=facebook&handle=zelda.handle")).b)) assert.ok(["results", "count"].includes(k));
+// only keyed hashes are stored: no handle, no URL, nothing readable
+const allSoc = sql.prepare("SELECT * FROM gift_socials").all();
+assert.equal(allSoc.length, 6); // 3 for Carl (earlier test) + 3 for Zelda
+const socRows = allSoc.filter((x) => x.gift_id === zel.id);
+assert.equal(socRows.length, 3); assert.ok(socRows.every((x) => /^[0-9a-f]{64}$/.test(x.h) && ["facebook", "instagram", "tiktok"].includes(x.platform)));
+for (const bit of [...HANDLE_BITS, "carl.madrid", "carl_j", "mad.tok"]) assert.ok(!JSON.stringify(allSoc).toLowerCase().includes(bit));
+const fbHash = await hmacHex(env.SEARCH_HMAC_KEY, "social:facebook:zelda.handle");
+assert.ok(socRows.some((x) => x.h === fbHash && x.platform === "facebook"));               // keyed hash of the normalized handle
+const plainWordHash = await hmacHex(env.SEARCH_HMAC_KEY, "zelda.handle");
+assert.ok(!socRows.some((x) => x.h === plainWordHash));                                     // domain-separated from word hashes
+assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM gift_socials WHERE gift_id = ?").get(zelLink.id).n, 0);
+// handle searches share the same rate limits
+const hip = "8.8.8.8"; const hc = []; for (let i = 0; i < 25; i++) hc.push((await raw("GET", "/api/search?q=zelda&platform=facebook&handle=zelda.handle", null, "", hip)).s);
+assert.ok(hc.includes(429) && hc.filter((c) => c === 200).length <= 20, "search rate limit applies to handle searches: " + hc.join());
+
+// ---------- card password ----------
+const pwBody = { name: "Pia Wordsmith", hobbies: "chess", pwType: "Your birthday!", pwHint: "The day you were born", pwAnswer: "January 9 2000", title: "For Pia", message: "Happy birthday Pia" };
+for (const bad of [{ pwType: "Your birthday!" }, { pwHint: "x", pwAnswer: "y" }, { pwType: "a", pwHint: "b", pwAnswer: "!!!" }, { pwType: "t".repeat(41), pwHint: "b", pwAnswer: "c" }, { pwType: "a", pwHint: "h".repeat(121), pwAnswer: "c" }, { pwType: "a", pwHint: "b", pwAnswer: "c".repeat(81) }]) {
+  assert.equal((await raw("POST", "/api/gifts", { message: "m", design: "pink-box", category: "Friendship", delivery: "link", agree: true, name: "Bad Pw", ...bad }, "", freshIp())).s, 400, JSON.stringify(bad));
+}
+const pia = await send(pwBody);
+assert.ok(!JSON.stringify(pia).toLowerCase().includes("january") && !("pwAnswer" in pia));
+const grow = sql.prepare("SELECT * FROM gifts WHERE id = ?").get(pia.id);
+assert.match(grow.pw_hash, /^[0-9a-f]{64}$/); assert.ok(grow.pw_salt.length >= 16); assert.match(grow.pw_type_enc, /^v1\./); assert.match(grow.pw_hint_enc, /^v1\./);
+for (const col of Object.values(grow)) assert.ok(!/january|2000-01-09|birthday|born/i.test(String(col)), "plain answer/type/hint in the database: " + String(col).slice(0, 40));
+assert.ok(!JSON.stringify(sql.prepare("SELECT * FROM gifts").all().filter((x) => x.id === pia.id)).includes("date:"));
+const piaRef = refOf(pia), piaSender = pia.senderPath.split("/")[2];
+// the receiver sees type + hint before the card opens, never the answer, never the message or category
+const dev1 = await raw("GET", `/api/ref/${piaRef}/meta`, null, "", "20.0.0.1"); assert.equal(dev1.s, 200);
+assert.deepEqual(dev1.b.password, { type: "Your birthday!", hint: "The day you were born" }); assert.equal(dev1.b.passwordRequired, true); assert.equal(dev1.b.attemptsLeft, 5); assert.equal(dev1.b.category, "");
+assert.match(dev1.setCookie, /psst_device=.*HttpOnly.*Secure.*SameSite=Lax/);
+for (const out of [JSON.stringify(dev1.b)]) assert.ok(!/january|2000|happy birthday|answer/i.test(out));
+const D1 = devOf(dev1);
+// can't open or read anything without the password (even with the link)
+assert.equal((await raw("POST", `/api/ref/${piaRef}/open`, null, D1, "20.0.0.1")).s, 403);
+assert.equal((await raw("POST", `/api/ref/${piaRef}/open`, null, "", "20.0.0.2")).s, 403);
+assert.equal((await raw("GET", `/api/ref/${piaRef}/thread`, null, D1, "20.0.0.1")).s, 403);
+assert.equal((await raw("POST", `/api/ref/${piaRef}/messages`, { text: "hi" }, D1, "20.0.0.1")).s, 403);
+assert.equal((await raw("POST", `/api/ref/${piaRef}/block`, null, D1, "20.0.0.1")).s, 403);
+assert.equal((await raw("POST", `/api/ref/${piaRef}/unlock`, { answer: "x" }, "", "20.0.0.3")).s, 200); // (that was a different device)
+// 4 wrong answers on device 1, counted on the server
+for (const [i, a] of ["Jan 10 2000", "", "9/1/2000", "yesterday"].entries()) {
+  r = await raw("POST", `/api/ref/${piaRef}/unlock`, { answer: a }, D1, `20.0.1.${i}`); assert.equal(r.s, 200); assert.equal(r.b.ok, false); assert.equal(r.b.locked, false); assert.equal(r.b.attemptsLeft, 4 - i, a);
+  assert.ok(!/january|2000-01/i.test(JSON.stringify(r.b)));
+}
+assert.equal((await raw("GET", `/api/ref/${piaRef}/meta`, null, D1, "20.0.2.1")).b.attemptsLeft, 1);
+// a second device has its own count, and doesn't see the first device's failures
+assert.equal((await raw("GET", `/api/ref/${piaRef}/meta`, null, "", "20.0.2.2")).b.attemptsLeft, 5);
+// 5th wrong answer locks the card for this device; the right answer no longer helps
+r = await raw("POST", `/api/ref/${piaRef}/unlock`, { answer: "nope" }, D1, "20.0.3.1"); assert.deepEqual([r.b.ok, r.b.locked, r.b.attemptsLeft], [false, true, 0]);
+r = await raw("POST", `/api/ref/${piaRef}/unlock`, { answer: "January 9 2000" }, D1, "20.0.3.2"); assert.deepEqual([r.b.ok, r.b.locked], [false, true]);
+r = await raw("GET", `/api/ref/${piaRef}/meta`, null, D1, "20.0.3.3"); assert.equal(r.b.locked, true); assert.equal(r.b.password, null); assert.equal(r.b.passwordRequired, false);
+assert.equal((await raw("POST", `/api/ref/${piaRef}/open`, null, D1, "20.0.3.4")).s, 423);
+assert.equal((await raw("GET", `/api/ref/${piaRef}/thread`, null, D1, "20.0.3.5")).s, 423);
+const lockedRows = sql.prepare("SELECT who,fails,locked FROM gift_attempts WHERE gift_id = ?").all(pia.id);
+assert.ok(lockedRows.some((x) => x.locked === 1 && x.fails === 5)); assert.ok(lockedRows.every((x) => /^d:[0-9a-f]{32}$/.test(x.who)));   // hashed device id, not the cookie
+// the sender can see the card was locked
+r = await raw("GET", `/api/ref/${piaSender}/thread`, null, "", "20.0.4.1"); assert.equal(r.b.role, "sender"); assert.equal(r.b.pwLocked, 1);
+// search: the card is gone for the locked device but not for everyone else
+assert.equal((await raw("GET", "/api/search?q=pia", null, D1, freshIp())).b.results.length, 0);
+assert.equal((await raw("GET", "/api/search?q=pia", null, "", freshIp())).b.results.length, 1);
+// a different device with the right answer gets in; forgiving comparison (date forms, case, spaces)
+let ipn2 = 0;
+const D2 = devOf(await raw("GET", `/api/ref/${piaRef}/meta`, null, "", "20.0.5.1"));
+r = await raw("POST", `/api/ref/${piaRef}/unlock`, { answer: "  01/09/2000 " }, D2, "20.0.5.2"); assert.equal(r.s, 200); assert.equal(r.b.ok, true);
+r = await raw("GET", `/api/ref/${piaRef}/meta`, null, D2, "20.0.5.3"); assert.equal(r.b.passwordRequired, false); assert.equal(r.b.category, "Friendship");
+r = await raw("POST", `/api/ref/${piaRef}/open`, null, D2, "20.0.5.4"); assert.equal(r.s, 200); assert.equal(r.b.message, "secret words".replace("secret words", "Happy birthday Pia"));
+assert.equal((await raw("POST", `/api/ref/${piaRef}/messages`, { text: "thanks!" }, D2, "20.0.5.5")).s, 201);
+assert.equal((await raw("GET", `/api/ref/${piaRef}/thread`, null, D2, "20.0.5.6")).b.messages.length, 1);
+assert.equal((await raw("GET", `/api/ref/${piaRef}/thread`, null, D1, "20.0.5.7")).s, 423);   // the locked device still can't read the thread
+assert.equal((await raw("GET", `/api/ref/${piaRef}/thread`, null, "", "20.0.5.8")).s, 403);   // nor can someone with just the link
+// every date spelling works, and text answers ignore case/spaces/punctuation
+for (const [i, [pwAnswer, tries]] of [["Reading books!", ["READING   BOOKS", "reading-books"]], ["1-9-2000", ["January 9, 2000", "2000-01-09"]], ["25/12/2001", ["12/25/2001", "December 25th, 2001"]]].entries()) {
+  const g2 = await send({ name: `Dana${i} Pwtest`, delivery: "link", pwType: "Hobbies", pwHint: "Every morning", pwAnswer }, ""); const ref2 = refOf(g2);
+  for (const [j, t] of tries.entries()) {
+    const dv = devOf(await raw("GET", `/api/ref/${ref2}/meta`, null, "", `20.1.${i}.${j}`));
+    r = await raw("POST", `/api/ref/${ref2}/unlock`, { answer: t }, dv, `20.1.${i}.${j}`); assert.equal(r.b.ok, true, `${pwAnswer} should accept ${t}`);
+  }
+  r = await raw("POST", `/api/ref/${ref2}/unlock`, { answer: "something else" }, devOf(await raw("GET", `/api/ref/${ref2}/meta`, null, "", "20.1.9.9")), "20.1.9.9"); assert.equal(r.b.ok, false);
+}
+// sender link and non-password gifts are unaffected
+assert.equal((await raw("GET", `/api/ref/${piaSender}/meta`, null, "", "20.2.0.1")).b.role, "sender");
+r = await raw("GET", `/api/ref/${refOf(zelLink)}/meta`, null, "", "20.2.0.2"); assert.equal(r.b.passwordRequired, false); assert.equal(r.b.category, "Friendship"); assert.equal((await raw("POST", `/api/ref/${refOf(zelLink)}/open`, null, "", "20.2.0.3")).s, 200);
+assert.equal((await raw("POST", `/api/ref/${piaSender}/unlock`, { answer: "x" }, "", "20.2.0.4")).s, 403);   // only the receiver can try
+// per account: 5 wrong answers lock it for that account, from any IP. It disappears from the inbox.
+const kim = await reg("kim_1", "Kim Account");
+const forKim = await raw("POST", "/api/gifts", { name: "Kim", message: "for kim", design: "heart-envelope", category: "Friendship", delivery: "user", username: "kim_1", agree: true, pwType: "Your nickname", pwHint: "What your mom calls you", pwAnswer: "Kimmy-Boo" }, "", freshIp()); assert.equal(forKim.s, 201);
+r = await raw("GET", "/api/inbox", null, kim); assert.equal(r.b.items.length, 1); assert.equal(r.b.items[0].protected, true); const kimGid = r.b.items[0].id;
+r = await raw("GET", `/api/ref/${kimGid}/meta`, null, kim, freshIp()); assert.equal(r.b.passwordRequired, true); assert.deepEqual(r.b.password, { type: "Your nickname", hint: "What your mom calls you" }); assert.equal(r.setCookie, null); // accounts don't get a device cookie
+assert.equal((await raw("POST", `/api/ref/${kimGid}/open`, null, kim, freshIp())).s, 403);
+for (let i = 0; i < 4; i++) { r = await raw("POST", `/api/ref/${kimGid}/unlock`, { answer: "kim" + i }, kim, freshIp()); assert.equal(r.b.attemptsLeft, 4 - i); }
+r = await raw("POST", `/api/ref/${kimGid}/unlock`, { answer: "wrong" }, kim, freshIp()); assert.deepEqual([r.b.ok, r.b.locked], [false, true]);
+assert.equal((await raw("GET", "/api/inbox", null, kim)).b.items.length, 0);                        // gone from this account's inbox
+assert.equal((await raw("GET", `/api/ref/${kimGid}/meta`, null, kim, freshIp())).b.locked, true);
+assert.equal((await raw("POST", `/api/ref/${kimGid}/unlock`, { answer: "kimmyboo" }, kim, freshIp())).b.ok, false);
+// a right answer for an account unlocks it for good (same account, any device)
+const lee = await reg("lee_1", "Lee Account");
+await raw("POST", "/api/gifts", { name: "Lee", message: "for lee", design: "heart-envelope", category: "Friendship", delivery: "user", username: "lee_1", agree: true, pwType: "Your nickname", pwHint: "h", pwAnswer: "Kimmy-Boo" }, "", freshIp());
+const leeGid = (await raw("GET", "/api/inbox", null, lee)).b.items[0].id;
+assert.equal((await raw("POST", `/api/ref/${leeGid}/unlock`, { answer: "kimmy boo" }, lee, freshIp())).b.ok, true);
+r = await raw("POST", `/api/ref/${leeGid}/open`, null, lee, freshIp()); assert.equal(r.b.message, "for lee");
+assert.equal((await raw("GET", "/api/inbox", null, lee)).b.items.length, 1);
+// the sender sees locked cards in the sent list
+const sam = await reg("sam_1", "Sam Sender");
+const samGift = await raw("POST", "/api/gifts", { name: "Kim", message: "from sam", design: "pink-box", category: "Friendship", delivery: "user", username: "kim_1", agree: true, pwType: "t", pwHint: "h", pwAnswer: "right" }, sam, freshIp()); assert.equal(samGift.s, 201);
+const kimGid2 = (await raw("GET", "/api/inbox", null, kim)).b.items[0].id;
+for (let i = 0; i < 5; i++) await raw("POST", `/api/ref/${kimGid2}/unlock`, { answer: "wrong" + i }, kim, freshIp());
+r = await raw("GET", "/api/sent", null, sam); assert.equal(r.b.items[0].locked, 1); assert.match(r.b.items[0].status, /locked/i); assert.equal(r.b.items[0].protected, true);
+// rate limit: clearing cookies doesn't give unlimited tries (10 per IP per card per hour)
+const rl = await send({ name: "Rita Ratelimit", delivery: "link", pwType: "t", pwHint: "h", pwAnswer: "right" }); const rlRef = refOf(rl); const codes2 = [];
+for (let i = 0; i < 13; i++) codes2.push((await raw("POST", `/api/ref/${rlRef}/unlock`, { answer: "wrong" + i }, "", "30.0.0.1")).s);
+assert.deepEqual(codes2.slice(0, 10), Array(10).fill(200)); assert.ok(codes2.slice(10).every((c) => c === 429), codes2.join());
+// parallel guesses can't beat the 5-try limit
+const par = await send({ name: "Parry Parallel", delivery: "link", pwType: "t", pwHint: "h", pwAnswer: "needle" }); const parRef = refOf(par);
+const parDev = devOf(await raw("GET", `/api/ref/${parRef}/meta`, null, "", "30.1.0.1"));
+const results = await Promise.all(Array.from({ length: 8 }, (_, i) => raw("POST", `/api/ref/${parRef}/unlock`, { answer: i === 7 ? "needle" : "hay" + i }, parDev, `30.1.1.${i}`)));
+assert.ok(results.filter((x) => x.b.ok === false && x.b.locked === false).length <= 5); assert.ok(sql.prepare("SELECT fails FROM gift_attempts WHERE gift_id = ?").all(par.id).every((x) => x.fails <= 8));
+
+// ---------- Maybe for you ----------
+const pw1 = await reg("piauser", "Pia Wordsmith");
+const own = await reg("quinn_1", "Quinn Maybe");
+await raw("PATCH", "/api/me", { hobbies: "chess" }, own);
+const maybe = async (ck) => (await raw("GET", "/api/maybe", null, ck, freshIp()));
+r = await maybe(pw1); assert.equal(r.s, 200); assert.equal(r.b.items.length, 1); assert.deepEqual(Object.keys(r.b.items[0]).sort(), ["design", "key"]); assert.equal(r.b.items[0].design, "pink-box");
+assert.deepEqual(Object.keys(r.b), ["items"]); assert.match(r.b.items[0].key, /^[0-9a-f]{24}$/);
+const piaLeak = JSON.stringify(r.b).toLowerCase(); for (const bit of ["pia", "wordsmith", "birthday", "chess", "g_", pia.id.toLowerCase(), "sender", "message", "category"]) assert.ok(!piaLeak.includes(bit), `maybe leaked ${bit}`);
+assert.equal((await raw("GET", "/api/maybe", null, "", freshIp())).s, 401);
+// whole words only, every name word must match
+for (const [name, want] of [["Pia Other", 0], ["Wordsmit", 0], ["Pi Wordsmith", 1], ["Wordsmith Pia", 1], ["Pia", 1], ["PIA wordsmith!", 1], ["Pi", 0], ["Pia Wordsmith Extra", 0]]) {
+  const ck = await reg("m_" + name.replace(/\W/g, "").toLowerCase().slice(0, 12) + Math.floor(Math.random() * 1e6), name);
+  r = await maybe(ck); assert.equal(r.b.items.length, want, `"${name}" should see ${want}`);
+}
+// the keys differ per user, so they can't be compared across accounts
+const piaKeyForOther = (await maybe(await reg("pia_two", "Pia Wordsmith"))).b.items[0].key; assert.notEqual(piaKeyForOther, (await maybe(pw1)).b.items[0].key);
+// hobbies only change the order. Newer gifts come first unless an older one matches a hobby.
+const qa = await send({ name: "Quinn Maybe", hobbies: "chess" }); await new Promise((x) => setTimeout(x, 5));
+const qb = await send({ name: "Quinn Maybe", hobbies: "golf" }); await new Promise((x) => setTimeout(x, 5));
+const qc = await send({ name: "Quinn Maybe", hobbies: "" });
+const quinnList = async () => (await maybe(own)).b.items;
+assert.equal((await quinnList()).length, 3);
+const keyFor = async (g, ck, userId) => (await hmacHex(env.SESSION_SECRET, `maybe:${userId}:${g.id}`)).slice(0, 24);
+const quinnId = sql.prepare("SELECT id FROM users WHERE username_lc = 'quinn_1'").get().id;
+assert.deepEqual((await quinnList()).map((x) => x.key), [await keyFor(qa, own, quinnId), await keyFor(qc, own, quinnId), await keyFor(qb, own, quinnId)]); // chess first, then newest
+// the user's own gifts never come back to them
+const mine = await send({ name: "Quinn Maybe" }, own); assert.equal((await quinnList()).length, 3);
+// dismiss: gone, persists, per user, validated
+const first = (await quinnList())[0];
+assert.equal((await raw("POST", "/api/maybe/dismiss", { key: first.key }, own, freshIp())).s, 200);
+assert.ok(!(await quinnList()).some((x) => x.key === first.key)); assert.equal((await quinnList()).length, 2);
+assert.equal((await raw("POST", "/api/maybe/dismiss", { key: first.key }, own, freshIp())).s, 200);   // idempotent
+assert.equal((await raw("POST", "/api/maybe/dismiss", { key: "nope" }, own, freshIp())).s, 400);
+assert.equal((await raw("POST", "/api/maybe/dismiss", { key: first.key }, "", freshIp())).s, 401);
+const quinn2 = await reg("quinn_2", "Quinn Maybe"); assert.equal((await maybe(quinn2)).b.items.length, 3 + 1);    // another account is unaffected (and sees quinn_1's own gift)
+// closed, blocked and non-searchable gifts never show
+await raw("POST", `/api/ref/${qb.senderPath.split("/")[2]}/end`, null, "", freshIp()); assert.equal((await quinnList()).length, 1);
+await raw("POST", `/api/ref/${refOf(qc)}/block`, null, "", freshIp()); assert.equal((await quinnList()).length, 0);
+await send({ name: "Quinn Maybe", delivery: "link" }); assert.equal((await quinnList()).length, 0);
+// at most 10
+for (let i = 0; i < 12; i++) await send({ name: "Maxi Tenpack" });
+assert.equal((await maybe(await reg("maxi_1", "Maxi Tenpack"))).b.items.length, 10);
+// a card this account has already tried (locked) is hidden
+const piaLockedBy = await reg("piauser3", "Pia Wordsmith"); const before = (await maybe(piaLockedBy)).b.items.length;
+const piaGidFor = sql.prepare("SELECT id FROM gifts WHERE id = ?").get(pia.id).id;
+sql.prepare("INSERT INTO gift_attempts(gift_id,who,fails,locked,unlocked,updated_at) VALUES(?,?,5,1,0,0)").run(piaGidFor, "u:" + sql.prepare("SELECT id FROM users WHERE username_lc = 'piauser3'").get().id);
+assert.equal((await maybe(piaLockedBy)).b.items.length, before - 1);
+// no display-name cycling: the 4th change in a day is refused, so probing names is slow
+const probe = await reg("probe_1", "Probe One");
+for (const n of ["Pia Wordsmith", "Quinn Maybe", "Maxi Tenpack"]) assert.equal((await raw("PATCH", "/api/me", { displayName: n }, probe)).s, 200);
+assert.equal((await raw("PATCH", "/api/me", { displayName: "Zelda Handle" }, probe)).s, 429);
+// maybe is rate limited per IP
+const mc = []; for (let i = 0; i < 35; i++) mc.push((await raw("GET", "/api/maybe", null, probe, "40.0.0.1")).s);
+assert.ok(mc.includes(429) && mc.filter((c) => c === 200).length <= 30, mc.join());
+// deleting an account removes its attempts and dismissals
+assert.equal((await raw("DELETE", "/api/me", { confirm: "DELETE" }, kim)).s, 200);
+assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM gift_attempts WHERE who LIKE 'u:%' AND who NOT IN (SELECT 'u:' || id FROM users)").get().n, 0);
+cookie = savedCookie;
+
 // CSRF: foreign origin
 const x = await handleApi(new Request("https://t.test/api/auth/logout", { method: "POST", headers: { origin: "https://evil.test", "content-type": "application/json" }, body: "{}" }), env); assert.equal(x.status, 403);
 // delete account

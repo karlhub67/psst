@@ -37,6 +37,23 @@ body { min-height: 100dvh; background:
 .a-letter { animation: letter-rise .9s ease-out both; }
 .a-heart { animation: heart-rise 2.4s ease-out forwards; }
 
+/* Page, popup and button animation. CSS only, 150-250 ms. "backwards" fill so nothing is left applied afterwards
+   (a lingering opacity/transform would trap fixed popups under the header). */
+@keyframes fade-in { from { opacity: 0 } to { opacity: 1 } }
+@keyframes pop-in { from { opacity: 0; transform: translateY(10px) scale(.97) } to { opacity: 1; transform: none } }
+@keyframes page-in { from { opacity: 0; transform: translateY(6px) } to { opacity: 1; transform: none } }
+.a-fade { animation: fade-in .2s ease-out backwards; }
+.a-pop { animation: pop-in .22s ease-out backwards; }
+.a-page { animation: page-in .22s ease-out backwards; }
+
+/* Press feedback on every button and on links styled as buttons (.press): shrinks and dims instantly while pressed,
+   then eases back over 200 ms, so even a quick tap shows it. */
+button:not(:disabled), .press {
+  transition: transform .2s ease-out, opacity .2s ease-out, background-color .2s ease, color .2s ease, border-color .2s ease, box-shadow .2s ease;
+}
+button:not(:disabled):active, .press:active { transform: scale(.94); opacity: .78; transition-duration: 0s; }
+
 @media (prefers-reduced-motion: reduce) {
+  button:not(:disabled):active, .press:active { transform: none; }
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }

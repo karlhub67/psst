@@ -6,7 +6,7 @@ import {
 import { Link } from "../lib/router";
 
 const base =
-  "inline-flex min-h-11 items-center justify-center gap-2 rounded-full px-6 py-2.5 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blush-700 disabled:cursor-not-allowed disabled:opacity-50";
+  "press inline-flex min-h-11 items-center justify-center gap-2 rounded-full px-6 py-2.5 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blush-700 disabled:cursor-not-allowed disabled:opacity-50";
 const variants = {
   primary: "bg-blush-500 text-white shadow-md shadow-blush-500/30 hover:bg-blush-700",
   outline: "border-2 border-blush-300 bg-white/70 text-blush-700 hover:bg-blush-100",
@@ -118,8 +118,8 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-ink/40 p-4" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-label={title} className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    <div className="a-fade fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-ink/40 p-4" onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-label={title} className="a-pop max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <h2 className="font-display text-2xl text-blush-700">{title}</h2>
         <div className="mt-3 space-y-4 text-sm">{children}</div>
       </div>

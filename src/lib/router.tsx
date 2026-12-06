@@ -14,9 +14,14 @@ export function usePath(): string {
   return raw.replace(/\/+$/, "") || "/";
 }
 
-export function navigate(to: string) {
-  if (to !== window.location.pathname) {
-    window.history.pushState({}, "", to);
+/** Returns the query string ("?q=carl" or ""), so pages can keep things like search filters in the URL. */
+export function useSearch(): string {
+  return useSyncExternalStore(subscribe, () => window.location.search, () => "");
+}
+
+export function navigate(to: string, opts: { replace?: boolean } = {}) {
+  if (to !== window.location.pathname + window.location.search) {
+    window.history[opts.replace ? "replaceState" : "pushState"]({}, "", to);
     window.dispatchEvent(new Event("psst:nav"));
   }
   window.scrollTo(0, 0);

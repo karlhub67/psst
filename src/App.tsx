@@ -5,11 +5,14 @@ import { refreshMe } from "./lib/api";
 import { usePath } from "./lib/router";
 import Auth from "./pages/Auth";
 import Chat from "./pages/Chat";
-import { Archive, Chats, Inbox, Profile, Sent, Settings } from "./pages/Dashboard";
+import { Archive, Inbox, Sent } from "./pages/Dashboard";
 import Gift from "./pages/Gift";
 import Home from "./pages/Home";
 import Legal from "./pages/Legal";
+import Messages from "./pages/Messages";
+import Profile from "./pages/Profile";
 import Search from "./pages/Search";
+import Settings from "./pages/Settings";
 import Send from "./pages/Send";
 
 const routes: Record<string, ComponentType> = {
@@ -17,10 +20,11 @@ const routes: Record<string, ComponentType> = {
   "/login": () => <Auth mode="login" />,
   "/register": () => <Auth mode="register" />,
   "/send": Send,
-  "/search": Search,
   "/inbox": Inbox,
   "/sent": Sent,
-  "/chats": Chats,
+  "/messages": Messages,
+  "/chats": Messages,
+  "/search": Search,
   "/archive": Archive,
   "/profile": Profile,
   "/settings": Settings,
