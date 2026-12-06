@@ -35,4 +35,28 @@ export const SCHEMA: string[] = [
   `CREATE TABLE IF NOT EXISTS reports (
     id INTEGER PRIMARY KEY AUTOINCREMENT, gift_id TEXT NOT NULL, from_role TEXT NOT NULL, reason TEXT NOT NULL, created_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS rate (k TEXT PRIMARY KEY, win INTEGER NOT NULL, n INTEGER NOT NULL)`,
+  // ---- migrations/0003_profile_password_social.sql ----
+  // Keyed HMAC of a normalized social handle (never the handle itself). Only written for searchable gifts.
+  `CREATE TABLE IF NOT EXISTS gift_socials (gift_id TEXT NOT NULL, platform TEXT NOT NULL, h TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS socials_h ON gift_socials(platform, h)`,
+  `CREATE INDEX IF NOT EXISTS socials_gift ON gift_socials(gift_id)`,
+  // Card-password attempts, one row per (gift, receiver). who = 'u:<user id>' or 'd:<hash of device cookie>'.
+  `CREATE TABLE IF NOT EXISTS gift_attempts (
+    gift_id TEXT NOT NULL, who TEXT NOT NULL, fails INTEGER NOT NULL DEFAULT 0, locked INTEGER NOT NULL DEFAULT 0,
+    unlocked INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY (gift_id, who))`,
+  `CREATE INDEX IF NOT EXISTS attempts_who ON gift_attempts(who, locked)`,
+  // "Maybe for you" cards a user dismissed. k is a per-user keyed hash, not a gift id.
+  `CREATE TABLE IF NOT EXISTS maybe_dismissed (user_id TEXT NOT NULL, k TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (user_id, k))`,
+];
+
+/**
+ * Columns added after the first release. SQLite has no "ADD COLUMN IF NOT EXISTS", so the Worker checks
+ * pragma_table_info and adds what is missing (see ensureSchema in lib/api.ts). Same SQL as migrations/0003.
+ */
+export const COLUMNS: { table: string; column: string; ddl: string }[] = [
+  { table: "users", column: "profile_enc", ddl: "ALTER TABLE users ADD COLUMN profile_enc TEXT NOT NULL DEFAULT ''" },
+  { table: "gifts", column: "pw_type_enc", ddl: "ALTER TABLE gifts ADD COLUMN pw_type_enc TEXT NOT NULL DEFAULT ''" },
+  { table: "gifts", column: "pw_hint_enc", ddl: "ALTER TABLE gifts ADD COLUMN pw_hint_enc TEXT NOT NULL DEFAULT ''" },
+  { table: "gifts", column: "pw_hash", ddl: "ALTER TABLE gifts ADD COLUMN pw_hash TEXT NOT NULL DEFAULT ''" },
+  { table: "gifts", column: "pw_salt", ddl: "ALTER TABLE gifts ADD COLUMN pw_salt TEXT NOT NULL DEFAULT ''" },
 ];

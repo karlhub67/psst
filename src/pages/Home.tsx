@@ -38,7 +38,6 @@ export default function Home() {
         <GiftArt design="heart-envelope" className="a-float mx-auto mt-8 h-52 w-52 drop-shadow-xl sm:h-64 sm:w-64" />
         <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row">
           <ButtonLink to="/send">Send a Secret</ButtonLink>
-          <ButtonLink to="/inbox" variant="outline">Open My Inbox</ButtonLink>
         </div>
         <p className="mt-4 text-sm text-ink/70">
           No account? <Link to="/send" className="font-semibold text-blush-700 underline">Continue as guest</Link>

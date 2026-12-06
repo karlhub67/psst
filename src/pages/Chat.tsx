@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import Avatar from "../components/Avatar";
+import { BackIcon, DotsIcon, LockIcon, SendArrowIcon } from "../components/icons";
 import { Button, Modal, SelectField } from "../components/ui";
 import { api, ApiError, useLoad } from "../lib/api";
 import { Link } from "../lib/router";
 
 type ApiMsg = { id: number; from: "me" | "them"; kind: string; text: string; reaction: string | null; deleted: boolean; time: number };
-type Thread = { role: "recipient" | "sender"; closed: boolean; opened: boolean; partner: string; messages: ApiMsg[] };
+type Thread = { role: "recipient" | "sender"; closed: boolean; opened: boolean; partner: string; blocked?: boolean; pwLocked?: number; messages: ApiMsg[] };
 type Action = "" | "end" | "block" | "report";
 const fmt = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
@@ -50,23 +52,28 @@ export default function Chat({ giftRef }: { giftRef: string }) {
   const del = (id: number) => void run(() => api(`${base}/messages/${id}/delete`, { method: "POST" }));
 
   if (!t.data && !t.loading)
-    return <p className="px-4 py-20 text-center text-ink/70">{t.error || "This conversation isn't available."}</p>;
+    return (
+      <div className="px-4 py-20 text-center text-ink/70">
+        <p>{t.error || "This conversation isn't available."}</p>
+        {(t.status === 403 || t.status === 423) && /^(r_|c\.|g_)/.test(giftRef) && <div className="mt-4"><Link to={`/gift/${giftRef}`} className="font-semibold text-blush-700 underline">Go to the card</Link></div>}
+      </div>
+    );
   if (!t.data) return <p className="px-4 py-20 text-center text-ink/70">Loading…</p>;
-  const back = t.data.role === "recipient" && /^(r_|c\.)/.test(giftRef) ? `/gift/${giftRef}` : "/chats";
+  const back = t.data.role === "recipient" && /^(r_|c\.)/.test(giftRef) ? `/gift/${giftRef}` : "/messages";
 
   return (
-    <div className="mx-auto flex h-[calc(100dvh-7rem)] max-w-2xl flex-col px-2 py-3 sm:px-4">
-      <header className="flex items-center gap-3 rounded-2xl bg-white/80 p-3 shadow">
-        <Link to={back} aria-label="Back" className="grid h-11 w-11 place-items-center rounded-full hover:bg-blush-100">←</Link>
-        <span className="grid h-10 w-10 place-items-center rounded-full bg-lilac-100" aria-hidden="true">🎁</span>
-        <div className="flex-1">
-          <p className="font-semibold">{t.data.partner}</p>
-          <p className="text-xs text-ink/60">Identities stay hidden unless the sender chooses to reveal.</p>
+    <div className="mx-auto flex h-[calc(100dvh-12rem)] min-h-96 max-w-2xl flex-col px-2 py-3 sm:px-4">
+      <header className="flex items-center gap-2 rounded-3xl bg-white/90 p-2 shadow">
+        <Link to={back} aria-label="Back" className="press grid h-11 w-11 shrink-0 place-items-center rounded-full text-blush-700 hover:bg-blush-100"><BackIcon /></Link>
+        <Avatar seed={t.data.partner} className="h-10 w-10" />
+        <div className="min-w-0 flex-1">
+          <p className="truncate font-semibold leading-tight">{t.data.partner}</p>
+          <p className="truncate text-xs text-ink/60">Identities stay hidden unless the sender chooses to reveal.</p>
         </div>
         <div className="relative">
-          <button type="button" aria-label="Conversation options" aria-expanded={menu} onClick={() => setMenu((m) => !m)} className="grid h-11 w-11 place-items-center rounded-full hover:bg-blush-100">⋯</button>
+          <button type="button" aria-label="Conversation options" aria-expanded={menu} onClick={() => setMenu((m) => !m)} className="grid h-11 w-11 place-items-center rounded-full text-blush-700 hover:bg-blush-100"><DotsIcon /></button>
           {menu && (
-            <div className="absolute right-0 z-10 mt-1 w-48 rounded-2xl border border-blush-100 bg-white p-1 shadow-xl">
+            <div className="a-pop absolute right-0 z-10 mt-1 w-48 rounded-2xl border border-blush-100 bg-white p-1 shadow-xl">
               {([["end", "End conversation"], ["block", "Block sender"], ["report", "Report"]] as [Action, string][]).map(([a, l]) => (
                 <button key={a} type="button" className="block min-h-11 w-full rounded-xl px-3 text-left text-sm hover:bg-blush-100" onClick={() => { setAction(a); setMenu(false); }}>{l}</button>
               ))}
@@ -74,35 +81,37 @@ export default function Chat({ giftRef }: { giftRef: string }) {
           )}
         </div>
       </header>
+      {!!t.data.pwLocked && (
+        <p className="mt-2 flex items-center gap-2 rounded-2xl bg-lilac-100 px-3 py-2 text-xs"><LockIcon className="h-4 w-4 shrink-0" />
+          The card password was locked after too many wrong tries ({t.data.pwLocked} {t.data.pwLocked === 1 ? "receiver" : "receivers"}).</p>
+      )}
 
-      <div className="flex-1 space-y-3 overflow-y-auto py-4" role="log" aria-live="polite" aria-label="Messages">
+      <div className="flex-1 space-y-2 overflow-y-auto py-4" role="log" aria-live="polite" aria-label="Messages">
         {msgs.length === 0 && <p className="text-center text-xs text-ink/60">No messages yet. Say something kind.</p>}
-        {msgs.map((m) =>
-          (
-
-            <div key={m.id} className={`flex flex-col ${m.from === "me" ? "items-end" : "items-start"}`}>
-              <div className={`max-w-[80%] rounded-3xl px-4 py-2 text-sm ${m.from === "me" ? "bg-white shadow" : "bg-blush-100"} ${m.deleted ? "italic text-ink/50" : ""}`}>
-                {m.deleted ? "Message deleted" : m.kind === "guess" ? `Guess: ${m.text}` : m.text}{m.reaction && <span className="ml-1">{m.reaction}</span>}
-              </div>
-              <div className="mt-0.5 flex items-center gap-1 text-xs text-ink/50">
-                {fmt(m.time)}
-                {!m.deleted && !closed && <button type="button" aria-label="React to message" className="min-h-8 rounded-full px-2 hover:bg-blush-100" onClick={() => react(m.id)}>♡</button>}
-                {m.from === "me" && !m.deleted && <button type="button" aria-label="Delete my message" className="min-h-8 rounded-full px-2 hover:bg-blush-100" onClick={() => del(m.id)}>Delete</button>}
-              </div>
+        {msgs.map((m) => (
+          <div key={m.id} className={`flex flex-col ${m.from === "me" ? "items-end" : "items-start"}`}>
+            <div className={`max-w-[80%] rounded-3xl px-4 py-2 text-sm ${m.from === "me" ? "rounded-br-md bg-blush-500 text-white" : "rounded-bl-md bg-blush-100"} ${m.deleted ? "italic opacity-70" : ""}`}>
+              {m.deleted ? "Message deleted" : m.kind === "guess" ? `Guess: ${m.text}` : m.text}{m.reaction && <span className="ml-1">{m.reaction}</span>}
             </div>
-          ),
-        )}
+            <div className="mt-0.5 flex items-center gap-1 text-xs text-ink/50">
+              {fmt(m.time)}
+              {!m.deleted && !closed && <button type="button" aria-label="React to message" className="min-h-8 rounded-full px-2 hover:bg-blush-100" onClick={() => react(m.id)}>♡</button>}
+              {m.from === "me" && !m.deleted && <button type="button" aria-label="Delete my message" className="min-h-8 rounded-full px-2 hover:bg-blush-100" onClick={() => del(m.id)}>Delete</button>}
+            </div>
+          </div>
+        ))}
         {note && <p role="status" className="text-center text-xs text-ink/60">{note}</p>}
         {err && <p role="alert" className="text-center text-xs font-medium text-red-700">{err}</p>}
         <div ref={endRef} />
       </div>
 
-      <form onSubmit={send} className="flex gap-2">
+      <form onSubmit={send} className="flex items-center gap-2 rounded-full bg-white p-1.5 shadow">
         <label htmlFor="chat-input" className="sr-only">Type a message</label>
         <input id="chat-input" value={text} onChange={(e) => setText(e.target.value)} disabled={closed} maxLength={1000} autoComplete="off"
           placeholder={closed ? (t.data.closed || localClosed ? "This conversation is closed" : "Open the gift first") : "Type a message…"}
-          className="min-h-11 flex-1 rounded-full border-2 border-blush-100 bg-white px-4 text-base focus-visible:border-blush-500 focus-visible:outline-none disabled:opacity-60" />
-        <Button type="submit" disabled={closed || !text.trim()}>Send</Button>
+          className="min-h-11 min-w-0 flex-1 bg-transparent px-4 text-base focus-visible:outline-none disabled:opacity-60" />
+        <button type="submit" aria-label="Send" disabled={closed || !text.trim()}
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-blush-500 text-white shadow-md shadow-blush-500/30 hover:bg-blush-700 disabled:opacity-40"><SendArrowIcon /></button>
       </form>
 
       {action && (

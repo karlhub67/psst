@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { GiftArt, designs, designName, type DesignId } from "../components/gifts";
-import { Button, ButtonLink, Card, Notice, SelectField, TextArea, TextField } from "../components/ui";
+import { LockIcon } from "../components/icons";
+import { Button, ButtonLink, Card, Notice, SelectField, TextArea, TextField, Toggle } from "../components/ui";
 import { categories } from "../lib/sample";
 import { api } from "../lib/api";
 import { Link } from "../lib/router";
@@ -12,15 +13,17 @@ type Form = {
   hobbies: string; description: string;
   title: string; category: string; hint: string; message: string;
   design: DesignId; delivery: Delivery; username: string; agree: boolean;
+  pwType: string; pwHint: string; pwAnswer: string; // optional card password
 };
 const empty: Form = {
   name: "", birthday: "", facebook: "", instagram: "", tiktok: "", hobbies: "", description: "",
   title: "", category: categories[0], hint: "", message: "", design: "pink-box", delivery: "link", username: "", agree: false,
+  pwType: "", pwHint: "", pwAnswer: "",
 };
 const stepNames = ["Recipient", "Details", "Message", "Gift", "Preview"];
 const MAX_MSG = 1500;
 
-function validate(step: number, f: Form): Record<string, string> {
+function validate(step: number, f: Form, usePw: boolean): Record<string, string> {
   const e: Record<string, string> = {};
   if (step === 0) {
     if (!f.name.trim()) e.name = "Enter the recipient's name.";
@@ -31,6 +34,11 @@ function validate(step: number, f: Form): Record<string, string> {
   if (step === 2) {
     if (!f.message.trim()) e.message = "Write your message.";
     if (f.message.length > MAX_MSG) e.message = `Keep it under ${MAX_MSG} characters.`;
+    if (usePw) {
+      if (!f.pwType.trim()) e.pwType = "Say what kind of password it is.";
+      if (!f.pwHint.trim()) e.pwHint = "Add a hint so they can work it out.";
+      if (!/[\p{L}\p{N}]/u.test(f.pwAnswer)) e.pwAnswer = "The answer needs at least one letter or number.";
+    }
   }
   if (step === 4) {
     if (f.delivery === "user" && !/^[a-zA-Z0-9_]{3,20}$/.test(f.username)) e.username = "Enter their Psst! username.";
@@ -48,16 +56,18 @@ export default function Send() {
   const [done, setDone] = useState<null | { recipientPath: string | null; senderPath: string; claimCode: string | null }>(null);
   const [busy, setBusy] = useState(false);
   const [sendErr, setSendErr] = useState("");
+  const [usePw, setUsePw] = useState(false);
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((p) => ({ ...p, [k]: v }));
 
   const next = async () => {
-    const e = validate(step, f);
+    const e = validate(step, f, usePw);
     setErrs(e);
     if (Object.keys(e).length) return;
     if (step !== 4) { setStep(step + 1); return; }
     setBusy(true); setSendErr("");
     try {
-      setDone(await api("/api/gifts", { method: "POST", body: f }));
+      const { pwType, pwHint, pwAnswer, ...rest } = f;
+      setDone(await api("/api/gifts", { method: "POST", body: usePw ? { ...rest, pwType, pwHint, pwAnswer } : rest }));
     } catch (x) { setSendErr(x instanceof Error ? x.message : "Something went wrong."); }
     finally { setBusy(false); }
   };
@@ -76,6 +86,7 @@ export default function Send() {
           <GiftArt design={f.design} className="a-float mx-auto h-40 w-40" />
           <h1 className="mt-2 font-display text-3xl text-blush-700">Your gift is wrapped!</h1>
           {!done.recipientPath && <p className="mt-2 text-sm text-ink/75">It was delivered to their Psst! inbox.</p>}
+          {usePw && <p className="mt-2 text-sm text-ink/75">Remember to tell them the answer to the password hint. We can't show it again.</p>}
           <div className="mt-4 space-y-4 text-left">
             {rows.map((r) => (
               <div key={r.label} className="rounded-2xl bg-lilac-100 p-3">
@@ -88,7 +99,7 @@ export default function Send() {
           </div>
           <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:justify-center">
             <ButtonLink to={done.senderPath}>Open my private page</ButtonLink>
-            <Button variant="outline" onClick={() => { setF(empty); setStep(0); setDone(null); }}>Wrap another</Button>
+            <Button variant="outline" onClick={() => { setF(empty); setUsePw(false); setStep(0); setDone(null); }}>Wrap another</Button>
           </div>
         </Card>
       </div>
@@ -134,6 +145,18 @@ export default function Send() {
               <TextArea label="Your confession or message" value={f.message} onChange={(e) => set("message", e.target.value)} error={errs.message} maxLength={MAX_MSG + 200}
                 hint={`${f.message.length}/${MAX_MSG} characters`} placeholder="Write from the heart…" />
               <TextField label="Anonymous hint" optional value={f.hint} onChange={(e) => set("hint", e.target.value)} maxLength={120} placeholder="e.g. We sit near each other in class" />
+              <div className="rounded-2xl border-2 border-blush-100 p-3">
+                <Toggle label="Protect this card with a password (optional)" checked={usePw} onChange={setUsePw}
+                  hint="They'll need to answer before the card opens. After 5 wrong tries it locks for them." />
+                {usePw && (
+                  <div className="mt-3 space-y-3">
+                    <TextField label="Password type" value={f.pwType} onChange={(e) => set("pwType", e.target.value)} error={errs.pwType} maxLength={40} placeholder='e.g. "Your birthday!" or "Hobbies"' />
+                    <TextField label="Hint" value={f.pwHint} onChange={(e) => set("pwHint", e.target.value)} error={errs.pwHint} maxLength={120} placeholder="e.g. You always do this every morning" />
+                    <TextField label="Answer" value={f.pwAnswer} onChange={(e) => set("pwAnswer", e.target.value)} error={errs.pwAnswer} maxLength={80} autoComplete="off"
+                      hint="Capitals, spaces and punctuation don't matter. Dates match in any format (January 9 2000 = 01/09/2000). The answer is never stored or shown, only a scrambled version." />
+                  </div>
+                )}
+              </div>
             </>)}
             {step === 3 && (<>
               <h2 className="font-display text-2xl">4. Choose a gift design</h2>
@@ -155,6 +178,7 @@ export default function Send() {
                 {f.title && <p className="mt-1 font-display text-lg">{f.title}</p>}
                 <p className="mt-2 whitespace-pre-wrap font-script text-sm">{f.message.slice(0, 220)}{f.message.length > 220 ? "…" : ""}</p>
                 {f.hint && <p className="mt-2 text-xs italic text-ink/70">Hint: {f.hint}</p>}
+                {usePw && <p className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-blush-700"><LockIcon className="h-4 w-4" /> Password: {f.pwType}</p>}
               </div>
               <fieldset className="space-y-2">
                 <legend className="text-sm font-semibold">How should it be delivered?</legend>
