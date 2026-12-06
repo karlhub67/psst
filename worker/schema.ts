@@ -21,6 +21,13 @@ export const SCHEMA: string[] = [
   `CREATE INDEX IF NOT EXISTS gifts_claim ON gifts(claim_hash)`,
   `CREATE TABLE IF NOT EXISTS gift_keywords (gift_id TEXT NOT NULL, h TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS kw_h ON gift_keywords(h)`,
+  // Search index v2 (migrations/0002_search_index.sql). kind: 'w' = whole word, 'p' = prefix (3+ letters).
+  // src: 'n' = recipient name, 'k' = sender keywords (hobbies / description). h is always a keyed HMAC, never the word.
+  `CREATE TABLE IF NOT EXISTS gift_terms (gift_id TEXT NOT NULL, h TEXT NOT NULL, kind TEXT NOT NULL, src TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS terms_h ON gift_terms(h, kind)`,
+  `CREATE INDEX IF NOT EXISTS terms_gift ON gift_terms(gift_id)`,
+  // Gifts indexed before v2 only have whole-word hashes (same hash as the new 'w' rows). Copy them once.
+  `INSERT INTO gift_terms(gift_id,h,kind,src) SELECT gift_id,h,'w','k' FROM gift_keywords WHERE gift_id NOT IN (SELECT DISTINCT gift_id FROM gift_terms)`,
   `CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT, gift_id TEXT NOT NULL, from_role TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'text',
     body_enc TEXT NOT NULL, reaction TEXT, deleted INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`,

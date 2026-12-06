@@ -1,13 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { api, clearMe, useSession } from "../lib/api";
 import { Link, navigate, usePath } from "../lib/router";
+import HeaderSearch from "./HeaderSearch";
 import { ButtonLink, Logo } from "./ui";
 
 const nav = [
   { to: "/", label: "Home" },
   { to: "/inbox", label: "My Inbox" },
   { to: "/send", label: "Send a Secret" },
-  { to: "/search", label: "Find Letters" },
 ];
 const footerLinks = [
   { to: "/terms", label: "Terms of Service" },
@@ -28,7 +28,7 @@ export default function Layout({ children }: { children: ReactNode }) {
   return (
     <div className="flex min-h-dvh flex-col">
       <header className="sticky top-0 z-40 border-b border-blush-100 bg-cream/90 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-2">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2">
           <Link to="/" aria-label="Psst! home"><Logo /></Link>
           <nav aria-label="Main" className="hidden items-center gap-1 md:flex">
             {nav.map((n) => (
@@ -38,6 +38,7 @@ export default function Layout({ children }: { children: ReactNode }) {
               </Link>
             ))}
           </nav>
+          <HeaderSearch />
           <div className="hidden items-center gap-2 md:flex">
             {me ? (<>
               <Link to="/profile" className="px-2 text-sm font-medium text-blush-700">@{me.username}</Link>
