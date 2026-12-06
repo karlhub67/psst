@@ -43,8 +43,82 @@ export function validSocialUrl(value: string, site: Site): boolean {
     return HOSTS[site].some((d) => host === d || host.endsWith("." + d));
   } catch { return false; }
 }
+const FOLD: Record<string, string> = { "ß": "ss", "æ": "ae", "œ": "oe", "ø": "o", "đ": "d", "ł": "l", "ð": "d", "þ": "th", "ı": "i" };
+/** Lower-case, strip accents (José -> jose), ignore punctuation and extra spaces, drop duplicates. */
 export function tokenize(input: string): string[] {
-  return Array.from(new Set(input.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)));
+  const folded = input.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[ßæœøđłðþı]/g, (c) => FOLD[c]);
+  return Array.from(new Set(folded.split(/[^\p{L}\p{N}]+/u).filter(Boolean)));
+}
+
+// ---------- search index ----------
+const MIN_PREFIX = 3;
+const MAX_WORD = 30;
+type Term = { h: string; kind: "w" | "p"; src: "n" | "k" };
+
+/** Whole-word hash keeps the v1 format so gifts indexed before the migration still match. */
+const wordHash = (env: Env, w: string) => hmacHex(env.SEARCH_HMAC_KEY, w);
+const prefixHash = (env: Env, p: string) => hmacHex(env.SEARCH_HMAC_KEY, "p:" + p);
+
+async function buildTerms(env: Env, groups: { words: string[]; src: "n" | "k" }[]): Promise<Term[]> {
+  const cache = new Map<string, string>();
+  const hash = async (key: string, fn: (e: Env, v: string) => Promise<string>, v: string) => {
+    let h = cache.get(key);
+    if (!h) { h = await fn(env, v); cache.set(key, h); }
+    return h;
+  };
+  const out: Term[] = [];
+  const seen = new Set<string>();
+  for (const { words, src } of groups) {
+    for (const w of words) {
+      const chars = Array.from(w);
+      if (chars.length < MIN_PREFIX || chars.length > MAX_WORD) continue;
+      const add = async (kind: "w" | "p", value: string) => {
+        const id = `${src}:${kind}:${value}`;
+        if (seen.has(id)) return;
+        seen.add(id);
+        out.push({ h: await hash(`${kind}:${value}`, kind === "w" ? wordHash : prefixHash, value), kind, src });
+      };
+      await add("w", w);
+      for (let n = MIN_PREFIX; n < chars.length; n++) await add("p", chars.slice(0, n).join(""));
+    }
+  }
+  return out;
+}
+
+type SearchInput = { tokens: string[]; topic: string[]; category: string; design: string };
+type Hit = { id: string; design: string };
+const SEARCH_MAX_RESULTS = 10;
+
+/** Every token must match (AND). prefix=false only accepts whole words. Hidden gifts are excluded in SQL. */
+async function findGifts(env: Env, q: SearchInput, prefix: boolean): Promise<Hit[]> {
+  const where = ["g.searchable = 1", "g.closed = 0", "g.blocked = 0"];
+  const args: unknown[] = [];
+  const need = async (t: string, src: "n" | "k" | null) => {
+    const srcSql = src ? " AND x.src = 'k'" : "";
+    if (prefix) {
+      where.push(`EXISTS (SELECT 1 FROM gift_terms x WHERE x.gift_id = g.id AND ((x.kind = 'w' AND x.h = ?) OR (x.kind = 'p' AND x.h = ?))${srcSql})`);
+      args.push(await wordHash(env, t), await prefixHash(env, t));
+    } else {
+      where.push(`EXISTS (SELECT 1 FROM gift_terms x WHERE x.gift_id = g.id AND x.kind = 'w' AND x.h = ?${srcSql})`);
+      args.push(await wordHash(env, t));
+    }
+  };
+  for (const t of q.tokens) await need(t, null);
+  for (const t of q.topic) await need(t, "k");
+  if (q.category) { where.push("g.category = ?"); args.push(q.category); }
+  if (q.design) { where.push("g.design = ?"); args.push(q.design); }
+  const sql = `SELECT g.id AS id, g.design AS design FROM gifts g WHERE ${where.join(" AND ")} ORDER BY g.created_at DESC LIMIT ${SEARCH_MAX_RESULTS}`;
+  return (await env.DB.prepare(sql).bind(...args).all<Hit>()).results;
+}
+
+/** Search words: ignore words shorter than 3 letters ("de", "j"), but at least one real word is required. */
+function searchWords(raw: string, label: string, required: boolean): string[] {
+  if (raw.length > 100) throw bad(`${label} is too long.`);
+  const words = tokenize(raw).filter((t) => Array.from(t).length >= MIN_PREFIX);
+  if (words.length === 0) { if (required) throw bad("Type at least 3 letters of a name or keyword."); return []; }
+  if (words.length > 5) throw bad("Use up to 5 words.");
+  if (words.some((t) => Array.from(t).length > MAX_WORD)) throw bad("One of those words is too long.");
+  return words;
 }
 
 const str = (v: unknown, max: number, name: string, required = false): string => {
@@ -302,8 +376,10 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         if (!r) throw bad("There's no Psst! user with that username.");
         recipientId = r.id;
       }
-      const words = delivery === "search" ? tokenize(`${description} ${hobbies} ${name}`).filter((t) => t.length >= 3 && t.length <= 30).slice(0, 20) : [];
-      if (delivery === "search" && words.length === 0) throw bad("Searchable gifts need at least one keyword of 3+ letters.");
+      const nameWords = delivery === "search" ? tokenize(name).slice(0, 8) : [];
+      const topicWords = delivery === "search" ? tokenize(`${description} ${hobbies}`).slice(0, 20) : [];
+      const terms = delivery === "search" ? await buildTerms(env, [{ words: nameWords, src: "n" }, { words: topicWords, src: "k" }]) : [];
+      if (delivery === "search" && terms.length === 0) throw bad("Searchable gifts need at least one keyword of 3+ letters.");
 
       const id = randomToken("g", 24);
       const rToken = randomToken("r", 24);
@@ -316,7 +392,12 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
             claimCode ? await hmacHex(env.SESSION_SECRET, "claim-code:" + claimCode) : null, design, category, delivery, delivery === "search" ? 1 : 0,
             await encrypt(K, JSON.stringify({ name, birthday, ...soc })), await encrypt(K, title), await encrypt(K, message), await encrypt(K, hint), Date.now()),
       ];
-      for (const w of words) stmts.push(env.DB.prepare("INSERT INTO gift_keywords(gift_id,h) VALUES(?,?)").bind(id, await hmacHex(env.SEARCH_HMAC_KEY, w)));
+      // D1 allows 100 bound values per statement, so insert 40 rows (2 values each) at a time.
+      for (let i = 0; i < terms.length; i += 40) {
+        const chunk = terms.slice(i, i + 40);
+        stmts.push(env.DB.prepare(`INSERT INTO gift_terms(gift_id,h,kind,src) VALUES ${chunk.map((t) => `(?,?,'${t.kind}','${t.src}')`).join(",")}`)
+          .bind(...chunk.flatMap((t) => [id, t.h])));
+      }
       await env.DB.batch(stmts);
       return json({
         id,
@@ -397,10 +478,19 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
     // ----- search & claim -----
     if (p === "/api/search" && method === "GET") {
       await rateLimit(env, req, "search", 20, 60);
-      const t = tokenize(url.searchParams.get("q") || "");
-      if (t.length !== 1 || t[0].length < 3 || t[0].length > 30) throw bad("Search one word at a time, at least 3 letters.");
-      const rows = (await env.DB.prepare("SELECT g.design AS design FROM gift_keywords k JOIN gifts g ON g.id = k.gift_id WHERE k.h = ? AND g.searchable = 1 AND g.closed = 0 ORDER BY g.created_at DESC LIMIT 5").bind(await hmacHex(env.SEARCH_HMAC_KEY, t[0])).all<{ design: string }>()).results;
-      return json({ results: rows.map((r) => ({ design: r.design })) });
+      const sp = url.searchParams;
+      const category = sp.get("category") || "";
+      const design = sp.get("design") || "";
+      if (category && !CATEGORIES.includes(category)) throw bad("Pick a category from the list.");
+      if (design && !DESIGNS.includes(design)) throw bad("Pick a design from the list.");
+      const input: SearchInput = { tokens: searchWords(sp.get("q") || "", "Search", true), topic: searchWords(sp.get("topic") || "", "Topic", false), category, design };
+      // A "partial-match" query is one where prefix matching found something whole-word matching did not.
+      // Those are what make guessing name prefixes possible, so they get a stricter per-IP limit.
+      const whole = new Set((await findGifts(env, input, false)).map((r) => r.id));
+      const wide = await findGifts(env, input, true);
+      if (wide.some((r) => !whole.has(r.id))) await rateLimit(env, req, "search-partial", 10, 60);
+      // Only the design. No total, no offset/cursor, no names, links, messages or ids.
+      return json({ results: wide.map((r) => ({ design: r.design })), count: wide.length });
     }
     if (p === "/api/claim" && method === "POST") {
       await rateLimit(env, req, "claim", 10, 600);

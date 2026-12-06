@@ -1,5 +1,6 @@
 import { GiftArt, designs } from "../components/gifts";
-import { ButtonLink, Card, HeartIcon, Sparkle } from "../components/ui";
+import { focusSearch } from "../components/HeaderSearch";
+import { Button, ButtonLink, Card, HeartIcon, Sparkle } from "../components/ui";
 import { Link } from "../lib/router";
 
 const steps = [
@@ -83,7 +84,7 @@ export default function Home() {
             If a sender opted in, you'll see a mystery gift waiting. To open it you'll still need a private link,
             a claim code from the sender, or the right account.
           </p>
-          <div className="mt-5"><ButtonLink to="/search" variant="outline">Find your secret letters</ButtonLink></div>
+          <div className="mt-5"><Button variant="outline" onClick={focusSearch}>Search for a gift</Button></div>
         </div>
         <Card className="text-center">
           <GiftArt design="mystery-package" className="a-float mx-auto h-36 w-36" />

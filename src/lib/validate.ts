@@ -20,6 +20,9 @@ export function validSocialUrl(value: string, site: SocialSite): boolean {
   }
 }
 
+/** Same rules as the server: lower-case, accents removed (José -> jose), punctuation and extra spaces ignored. */
 export function tokenize(input: string): string[] {
-  return Array.from(new Set(input.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)));
+  const folded = input.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/[ßæœøđłðþı]/g, (c) => ({ "ß": "ss", "æ": "ae", "œ": "oe", "ø": "o", "đ": "d", "ł": "l", "ð": "d", "þ": "th", "ı": "i" })[c] ?? c);
+  return Array.from(new Set(folded.split(/[^\p{L}\p{N}]+/u).filter(Boolean)));
 }

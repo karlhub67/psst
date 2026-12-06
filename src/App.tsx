@@ -9,7 +9,6 @@ import { Archive, Chats, Inbox, Profile, Sent, Settings } from "./pages/Dashboar
 import Gift from "./pages/Gift";
 import Home from "./pages/Home";
 import Legal from "./pages/Legal";
-import Search from "./pages/Search";
 import Send from "./pages/Send";
 
 const routes: Record<string, ComponentType> = {
@@ -17,7 +16,6 @@ const routes: Record<string, ComponentType> = {
   "/login": () => <Auth mode="login" />,
   "/register": () => <Auth mode="register" />,
   "/send": Send,
-  "/search": Search,
   "/inbox": Inbox,
   "/sent": Sent,
   "/chats": Chats,
