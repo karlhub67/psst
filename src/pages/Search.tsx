@@ -1,8 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
 import ClaimModal from "../components/Claim";
 import { GiftArt, designs, type DesignId } from "../components/gifts";
+import PageBar from "../components/PageBar";
+import SearchBox from "../components/SearchBox";
 import { FunnelIcon } from "../components/icons";
-import { Button, Modal, Notice, SelectField, TextField } from "../components/ui";
+import { Button, Modal, SelectField, TextField } from "../components/ui";
 import { api, ApiError } from "../lib/api";
 import { navigate, useSearch } from "../lib/router";
 import { categories } from "../lib/sample";
@@ -48,19 +50,16 @@ export default function Search() {
   };
 
   return (
-    <div className="mx-auto max-w-2xl px-4 py-6">
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="font-display text-3xl text-blush-700">Search</h1>
-          {q && <p className="truncate text-sm text-ink/70">Results for “{q}”</p>}
-        </div>
-        <button type="button" onClick={() => setFiltering(true)} aria-label={active ? `Filters (${active} on)` : "Filters"}
-          className="press relative grid h-12 w-12 shrink-0 place-items-center rounded-full border-2 border-blush-300 bg-white text-blush-700 hover:bg-blush-100">
-          <FunnelIcon />
-          {active > 0 && <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-blush-500 px-1 text-xs font-bold text-white">{active}</span>}
-        </button>
-      </div>
-
+    <>
+    <PageBar to="/">
+      <SearchBox className="min-w-0 flex-1" />
+      <button type="button" onClick={() => setFiltering(true)} aria-label={active ? `Filters (${active} on)` : "Filters"}
+        className="press relative grid h-11 w-11 shrink-0 place-items-center rounded-full border-2 border-blush-300 bg-white text-blush-700 hover:bg-blush-100">
+        <FunnelIcon />
+        {active > 0 && <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-blush-500 px-1 text-xs font-bold text-white">{active}</span>}
+      </button>
+    </PageBar>
+    <div className="mx-auto max-w-2xl px-4 py-4">
       <div className="mt-5 space-y-3" aria-live="polite">
         {st.status === "loading" && (
           <div role="status" className="a-fade flex items-center justify-center gap-3 rounded-3xl bg-white/70 p-8 text-ink/70">
@@ -83,12 +82,13 @@ export default function Search() {
           </div>
         ))}
         {st.status === "done" && st.results.length > 0 && <p className="text-center text-xs text-ink/60">Showing up to 10 results.</p>}
-        <Notice>Search results never show the sender, the message, or any private details.</Notice>
+        
       </div>
 
       {filtering && <FilterModal params={params} onClose={() => setFiltering(false)} onSave={(f) => { setFiltering(false); apply(f); }} />}
       {claim && <ClaimModal onClose={() => setClaim(false)} />}
     </div>
+    </>
   );
 }
 

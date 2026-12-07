@@ -127,3 +127,20 @@ The other person in a conversation is always shown as "User001" (or "User000" if
 match didn't: 10 per minute. Claim codes: 10 per 10 minutes. Card passwords: 30 per 10 minutes, and 10 per hour per card. "Maybe for you": 30 per
 minute. Display-name changes: 3 per day per account. A search returns at most 10 results.
 These limits are per IP, so they slow down guessing but won't stop a determined attacker with many IPs. Turnstile (listed above as "Not yet") would help.
+
+### Public feed (Home)
+
+- Posts, captions, comments, usernames and nicknames on the feed are **public on purpose** and are not encrypted. Gifts and chats are unaffected.
+- Text only. The server rejects links, domains, file names, markup, `@handles`, phone numbers, threats and disturbing or sexual words (`worker/lib/safety.ts`, accents, leetspeak and spaced-out letters included). The filter is best effort; reports are the backstop.
+- Reports: logged-in users only, 20 per hour each. Three different reporters hide a post or comment automatically.
+- Limits: 30 post attempts per IP per hour, 10 saved posts and 30 saved comments per user per hour, one identical post per 10 minutes.
+- The feed API returns only `username` and `nickname` for authors, never user ids.
+- Anyone can read the feed. Posting, hearting, commenting and reporting need an account.
+- Link-only gifts: crawlers (WhatsApp, Facebook, Telegram…) get a generic gift preview image with no database lookup, so nothing about the gift leaks.
+- The gift draft is kept only in this browser (`localStorage`). The password answer is never saved. It is cleared when the gift is sent and on log out.
+
+### Song on a card
+
+- A card can carry one Spotify song clip: track id, start, end and a title (max 80 characters, no `<` `>`). It is saved inside the encrypted gift details and only returned when the recipient opens the gift.
+- The server rejects a clip longer than 60 seconds, a bad track id or a reversed range. The app stores only a link, never audio.
+- Playing uses Spotify's own embedded player (loaded from `open.spotify.com` when a gift with a song is opened). Spotify decides what is audible: logged-out listeners may only get previews.

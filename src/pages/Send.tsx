@@ -1,11 +1,12 @@
-import { useState } from "react";
-import { GiftArt, designs, designName, type DesignId } from "../components/gifts";
-import { LockIcon } from "../components/icons";
-import { Button, ButtonLink, Card, Notice, SelectField, TextArea, TextField, Toggle } from "../components/ui";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { GiftArt, designs, designKind, designName, type DesignId } from "../components/gifts";
+import LetterWithSong from "../components/Letter";
+import { GiftIcon, GlobeIcon, LinkIcon, LockIcon, MusicIcon, UserTagIcon } from "../components/icons";
+import { Button, ButtonLink, Card, SelectField, TextArea, TextField, Toggle } from "../components/ui";
 import { categories } from "../lib/sample";
 import { api } from "../lib/api";
-import { Link } from "../lib/router";
-import { tokenize, validSocialUrl } from "../lib/validate";
+import { clearDraft, loadDraft, saveDraft } from "../lib/draft";
+import { fmtTime, MAX_SONG_SECONDS, parseTime, songError, spotifyId, tokenize, validSocialUrl } from "../lib/validate";
 
 type Delivery = "link" | "user" | "search";
 type Form = {
@@ -14,13 +15,15 @@ type Form = {
   title: string; category: string; hint: string; message: string;
   design: DesignId; delivery: Delivery; username: string; agree: boolean;
   pwType: string; pwHint: string; pwAnswer: string; // optional card password
+  songUrl: string; songStart: string; songEnd: string; songTitle: string; // optional song (cards only)
 };
 const empty: Form = {
   name: "", birthday: "", facebook: "", instagram: "", tiktok: "", hobbies: "", description: "",
   title: "", category: categories[0], hint: "", message: "", design: "pink-box", delivery: "link", username: "", agree: false,
   pwType: "", pwHint: "", pwAnswer: "",
+  songUrl: "", songStart: "0:00", songEnd: "0:30", songTitle: "",
 };
-const stepNames = ["Recipient", "Details", "Message", "Gift", "Preview"];
+const stepNames = ["Recipient", "Details", "Gift", "Message", "Send"];
 const MAX_MSG = 1500;
 
 function validate(step: number, f: Form, usePw: boolean): Record<string, string> {
@@ -31,7 +34,9 @@ function validate(step: number, f: Form, usePw: boolean): Record<string, string>
     if (!validSocialUrl(f.instagram, "instagram")) e.instagram = "Use an https://instagram.com link.";
     if (!validSocialUrl(f.tiktok, "tiktok")) e.tiktok = "Use an https://tiktok.com link.";
   }
-  if (step === 2) {
+  if (step === 3) {
+    const se = designKind(f.design) === "envelope" ? songError(f.songUrl, f.songStart, f.songEnd) : "";
+    if (se) e.song = se;
     if (!f.message.trim()) e.message = "Write your message.";
     if (f.message.length > MAX_MSG) e.message = `Keep it under ${MAX_MSG} characters.`;
     if (usePw) {
@@ -41,23 +46,68 @@ function validate(step: number, f: Form, usePw: boolean): Record<string, string>
     }
   }
   if (step === 4) {
-    if (f.delivery === "user" && !/^[a-zA-Z0-9_]{3,20}$/.test(f.username)) e.username = "Enter their Psst! username.";
+    if (f.delivery === "user" && !/^[a-z0-9_]{3,20}$/.test(f.username)) e.username = "Enter their exact username.";
     if (f.delivery === "search" && tokenize(f.description + " " + f.hobbies + " " + f.name).filter((t) => t.length >= 3).length === 0)
-      e.delivery = "Searchable gifts need at least one keyword of 3+ letters in the name, hobbies, or description.";
-    if (!f.agree) e.agree = "Please confirm your message follows the guidelines.";
+      e.delivery = "Add a 3+ letter keyword (name, hobbies or description).";
+    if (!f.agree) e.agree = "Please confirm.";
   }
   return e;
 }
 
+const clipSecs = (f: Form) => { const a = parseTime(f.songStart), b = parseTime(f.songEnd); return Number.isNaN(a) || Number.isNaN(b) ? 0 : b - a; };
+
+function TimeField({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  const secs = parseTime(value);
+  const bump = (d: number) => onChange(fmtTime(Math.max(0, (Number.isNaN(secs) ? 0 : secs) + d)));
+  return (
+    <div>
+      <p className="text-sm font-semibold">{label}</p>
+      <div className="mt-1 flex items-center gap-1">
+        <button type="button" onClick={() => bump(-5)} aria-label={`${label} 5 seconds earlier`} className="press grid h-11 w-11 shrink-0 place-items-center rounded-full border-2 border-blush-100 bg-white text-lg font-bold text-blush-700">−</button>
+        <input value={value} onChange={(e) => onChange(e.target.value)} inputMode="numeric" aria-label={label} maxLength={6}
+          className="block min-h-11 w-full min-w-0 rounded-2xl border-2 border-blush-100 bg-white px-2 text-center text-base focus-visible:border-blush-500 focus-visible:outline-none" />
+        <button type="button" onClick={() => bump(5)} aria-label={`${label} 5 seconds later`} className="press grid h-11 w-11 shrink-0 place-items-center rounded-full border-2 border-blush-100 bg-white text-lg font-bold text-blush-700">+</button>
+      </div>
+    </div>
+  );
+}
+
+const wideQuery = "(min-width: 768px)";
+const useWide = () => useSyncExternalStore((cb) => { const m = window.matchMedia(wideQuery); m.addEventListener("change", cb); return () => m.removeEventListener("change", cb); }, () => window.matchMedia(wideQuery).matches, () => false);
+
 export default function Send() {
-  const [step, setStep] = useState(0);
-  const [f, setF] = useState<Form>(empty);
+  // A half-written gift comes back where you left it (kept on this device; the password answer is never saved).
+  const [saved] = useState(() => loadDraft<Partial<Form>>());
+  const [restored, setRestored] = useState(!!saved);
+  const [step, setStep] = useState(() => (saved && saved.step >= 0 && saved.step <= 4 ? saved.step : 0));
+  const [f, setF] = useState<Form>(() => ({ ...empty, ...(saved?.f ?? {}), pwAnswer: "", agree: false, delivery: (["link", "user", "search"] as Delivery[]).includes(saved?.f?.delivery as Delivery) ? (saved?.f?.delivery as Delivery) : "link" }));
   const [errs, setErrs] = useState<Record<string, string>>({});
   const [done, setDone] = useState<null | { recipientPath: string | null; senderPath: string; claimCode: string | null }>(null);
   const [busy, setBusy] = useState(false);
   const [sendErr, setSendErr] = useState("");
-  const [usePw, setUsePw] = useState(false);
+  const [usePw, setUsePw] = useState(() => !!saved?.usePw);
+  useEffect(() => {
+    if (done) return;
+    const { pwAnswer: _a, agree: _g, ...keep } = f;
+    const blank = !Object.entries(keep).some(([k, v]) => typeof v === "string" && v.trim() && v !== (empty as Record<string, unknown>)[k]);
+    if (blank && step === 0) clearDraft(); else saveDraft(keep, step, usePw);
+  }, [f, step, usePw, done]);
+  const startOver = () => { clearDraft(); setF(empty); setUsePw(false); setStep(0); setErrs({}); setRestored(false); };
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((p) => ({ ...p, [k]: v }));
+  const wide = useWide();
+  const sid = designKind(f.design) === "envelope" ? spotifyId(f.songUrl) : "";
+  // Spotify's public oEmbed gives the song's name, so the letter can show it.
+  useEffect(() => {
+    if (!sid) return;
+    let off = false;
+    fetch(`https://open.spotify.com/oembed?url=${encodeURIComponent("https://open.spotify.com/track/" + sid)}`)
+      .then((x) => x.json())
+      .then((j: { title?: unknown }) => { if (!off && typeof j.title === "string") setF((p) => ({ ...p, songTitle: (j.title as string).slice(0, 80) })); })
+      .catch(() => undefined);
+    return () => { off = true; };
+  }, [sid]);
+  const clip = sid && !songError(f.songUrl, f.songStart, f.songEnd) ? { id: sid, start: parseTime(f.songStart), end: parseTime(f.songEnd), title: f.songTitle } : null;
+  const letter = <LetterWithSong preview data={{ title: f.title, message: f.message, hint: f.hint, category: f.category }} song={clip} />;
 
   const next = async () => {
     const e = validate(step, f, usePw);
@@ -66,8 +116,11 @@ export default function Send() {
     if (step !== 4) { setStep(step + 1); return; }
     setBusy(true); setSendErr("");
     try {
-      const { pwType, pwHint, pwAnswer, ...rest } = f;
-      setDone(await api("/api/gifts", { method: "POST", body: usePw ? { ...rest, pwType, pwHint, pwAnswer } : rest }));
+      const { pwType, pwHint, pwAnswer, songUrl: _u, songStart: _s, songEnd: _e, songTitle: _t, ...rest } = f;
+      const sid = designKind(f.design) === "envelope" ? spotifyId(f.songUrl) : "";
+      const song = sid ? { id: sid, start: parseTime(f.songStart), end: parseTime(f.songEnd), title: f.songTitle } : undefined;
+      setDone(await api("/api/gifts", { method: "POST", body: { ...rest, ...(usePw ? { pwType, pwHint, pwAnswer } : {}), ...(song ? { song } : {}) } }));
+      clearDraft();
     } catch (x) { setSendErr(x instanceof Error ? x.message : "Something went wrong."); }
     finally { setBusy(false); }
   };
@@ -77,16 +130,16 @@ export default function Send() {
     const full = (p: string) => window.location.origin + p;
     const copy = (t: string) => { void navigator.clipboard?.writeText(t).catch(() => undefined); };
     const rows: { label: string; value: string; note: string }[] = [];
-    if (done.recipientPath) rows.push({ label: "Link for the recipient", value: full(done.recipientPath), note: "Share this with them. Anyone with it can open the gift." });
-    rows.push({ label: "Your private link (to see replies)", value: full(done.senderPath), note: "Save this. It's the only way to read replies if you're not logged in. We can't recover it." });
-    if (done.claimCode) rows.push({ label: "Claim code", value: done.claimCode, note: "Tell the recipient this code. They need it to open a gift they find by searching." });
+    if (done.recipientPath) rows.push({ label: "Link for the recipient", value: full(done.recipientPath), note: "Share this." });
+    rows.push({ label: "Your link (replies)", value: full(done.senderPath), note: "Save it. We can't recover it." });
+    if (done.claimCode) rows.push({ label: "Claim code", value: done.claimCode, note: "Tell them this code." });
     return (
       <div className="mx-auto max-w-lg px-4 py-12 text-center">
         <Card>
           <GiftArt design={f.design} className="a-float mx-auto h-40 w-40" />
-          <h1 className="mt-2 font-display text-3xl text-blush-700">Your gift is wrapped!</h1>
-          {!done.recipientPath && <p className="mt-2 text-sm text-ink/75">It was delivered to their Psst! inbox.</p>}
-          {usePw && <p className="mt-2 text-sm text-ink/75">Remember to tell them the answer to the password hint. We can't show it again.</p>}
+          <h1 className="mt-2 font-display text-3xl text-blush-700">Wrapped!</h1>
+          {!done.recipientPath && <p className="mt-2 text-sm text-ink/75">Sent to their inbox.</p>}
+          {usePw && <p className="mt-2 text-sm text-ink/75">Tell them the password answer.</p>}
           <div className="mt-4 space-y-4 text-left">
             {rows.map((r) => (
               <div key={r.label} className="rounded-2xl bg-lilac-100 p-3">
@@ -98,8 +151,8 @@ export default function Send() {
             ))}
           </div>
           <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:justify-center">
-            <ButtonLink to={done.senderPath}>Open my private page</ButtonLink>
-            <Button variant="outline" onClick={() => { setF(empty); setUsePw(false); setStep(0); setDone(null); }}>Wrap another</Button>
+            <ButtonLink to={done.senderPath}>My page</ButtonLink>
+            <Button variant="outline" onClick={() => { startOver(); setDone(null); }}>Another</Button>
           </div>
         </Card>
       </div>
@@ -107,10 +160,15 @@ export default function Send() {
   }
 
   return (
-    <div className="mx-auto grid max-w-5xl gap-8 px-4 py-8 md:grid-cols-[1fr_16rem]">
+    <div className="mx-auto grid max-w-5xl gap-8 px-4 py-8 md:grid-cols-[1fr_20rem]">
       <div>
-        <h1 className="font-display text-3xl text-blush-700">Send a Secret Gift</h1>
-        <p className="text-sm text-ink/70">Someone might have a surprise waiting for them…</p>
+        <h1 className="flex items-center gap-2 font-display text-3xl text-blush-700"><GiftIcon className="h-8 w-8" />Send a secret</h1>
+        {restored && (
+          <div role="status" className="a-slide mt-3 flex items-center justify-between gap-3 rounded-2xl bg-lilac-100 px-4 py-2 text-sm">
+            <span>Draft restored</span>
+            <button type="button" onClick={startOver} className="font-semibold text-blush-700 underline">Start over</button>
+          </div>
+        )}
         <ol className="mt-5 flex justify-between gap-1" aria-label="Progress">
           {stepNames.map((s, i) => (
             <li key={s} aria-current={i === step ? "step" : undefined} className="flex flex-1 flex-col items-center gap-1 text-center text-xs">
@@ -123,43 +181,20 @@ export default function Send() {
         <Card className="mt-6">
           <div className="space-y-4" aria-live="polite">
             {step === 0 && (<>
-              <h2 className="font-display text-2xl">1. Who is this for?</h2>
-              <TextField label="Recipient's name" value={f.name} onChange={(e) => set("name", e.target.value)} error={errs.name} placeholder="e.g. Maria Santos" maxLength={80} required />
-              <TextField label="Recipient's birthday" optional type="date" value={f.birthday} onChange={(e) => set("birthday", e.target.value)} />
-              <TextField label="Facebook profile link" optional value={f.facebook} onChange={(e) => set("facebook", e.target.value)} error={errs.facebook} inputMode="url" placeholder="https://facebook.com/…" />
-              <TextField label="Instagram profile link" optional value={f.instagram} onChange={(e) => set("instagram", e.target.value)} error={errs.instagram} inputMode="url" placeholder="https://instagram.com/…" />
-              <TextField label="TikTok profile link" optional value={f.tiktok} onChange={(e) => set("tiktok", e.target.value)} error={errs.tiktok} inputMode="url" placeholder="https://tiktok.com/@…" />
+              <h2 className="font-display text-2xl">Who is it for?</h2>
+              <TextField label="Their name" value={f.name} onChange={(e) => set("name", e.target.value)} error={errs.name} placeholder="e.g. Maria Santos" maxLength={80} required />
+              <TextField label="Birthday" optional type="date" value={f.birthday} onChange={(e) => set("birthday", e.target.value)} />
+              <TextField label="Facebook" optional value={f.facebook} onChange={(e) => set("facebook", e.target.value)} error={errs.facebook} inputMode="url" placeholder="https://facebook.com/…" />
+              <TextField label="Instagram" optional value={f.instagram} onChange={(e) => set("instagram", e.target.value)} error={errs.instagram} inputMode="url" placeholder="https://instagram.com/…" />
+              <TextField label="TikTok" optional value={f.tiktok} onChange={(e) => set("tiktok", e.target.value)} error={errs.tiktok} inputMode="url" placeholder="https://tiktok.com/@…" />
             </>)}
             {step === 1 && (<>
-              <h2 className="font-display text-2xl">2. Tell us a little about them</h2>
-              <TextField label="Hobbies / interests" optional value={f.hobbies} onChange={(e) => set("hobbies", e.target.value)} placeholder="e.g. Music, basketball, anime" maxLength={120} />
-              <TextField label="Other description / search keywords" optional value={f.description} onChange={(e) => set("description", e.target.value)} placeholder="e.g. BSIT, Section 1A, Nickname" maxLength={120}
-                hint="Only used for private matching if you choose searchable delivery. The full description is never shown publicly." />
+              <h2 className="font-display text-2xl">About them</h2>
+              <TextField label="Hobbies" optional value={f.hobbies} onChange={(e) => set("hobbies", e.target.value)} placeholder="e.g. Music, basketball, anime" maxLength={120} />
+              <TextField label="Keywords" optional value={f.description} onChange={(e) => set("description", e.target.value)} placeholder="e.g. BSIT, Section 1A, Nickname" maxLength={120} />
             </>)}
             {step === 2 && (<>
-              <h2 className="font-display text-2xl">3. Your message</h2>
-              <TextField label="Short title" optional value={f.title} onChange={(e) => set("title", e.target.value)} maxLength={60} />
-              <SelectField label="Category" optional value={f.category} onChange={(e) => set("category", e.target.value)}>
-                {categories.map((c) => <option key={c}>{c}</option>)}
-              </SelectField>
-              <TextArea label="Your confession or message" value={f.message} onChange={(e) => set("message", e.target.value)} error={errs.message} maxLength={MAX_MSG + 200}
-                hint={`${f.message.length}/${MAX_MSG} characters`} placeholder="Write from the heart…" />
-              <TextField label="Anonymous hint" optional value={f.hint} onChange={(e) => set("hint", e.target.value)} maxLength={120} placeholder="e.g. We sit near each other in class" />
-              <div className="rounded-2xl border-2 border-blush-100 p-3">
-                <Toggle label="Protect this card with a password (optional)" checked={usePw} onChange={setUsePw}
-                  hint="They'll need to answer before the card opens. After 5 wrong tries it locks for them." />
-                {usePw && (
-                  <div className="mt-3 space-y-3">
-                    <TextField label="Password type" value={f.pwType} onChange={(e) => set("pwType", e.target.value)} error={errs.pwType} maxLength={40} placeholder='e.g. "Your birthday!" or "Hobbies"' />
-                    <TextField label="Hint" value={f.pwHint} onChange={(e) => set("pwHint", e.target.value)} error={errs.pwHint} maxLength={120} placeholder="e.g. You always do this every morning" />
-                    <TextField label="Answer" value={f.pwAnswer} onChange={(e) => set("pwAnswer", e.target.value)} error={errs.pwAnswer} maxLength={80} autoComplete="off"
-                      hint="Capitals, spaces and punctuation don't matter. Dates match in any format (January 9 2000 = 01/09/2000). The answer is never stored or shown, only a scrambled version." />
-                  </div>
-                )}
-              </div>
-            </>)}
-            {step === 3 && (<>
-              <h2 className="font-display text-2xl">4. Choose a gift design</h2>
+              <h2 className="font-display text-2xl">Pick a gift</h2>
               <div role="radiogroup" aria-label="Gift design" className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                 {designs.map((d) => (
                   <label key={d.id} className={`cursor-pointer rounded-2xl border-2 p-2 text-center has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-blush-700 ${f.design === d.id ? "border-blush-500 bg-blush-50" : "border-blush-100"}`}>
@@ -170,35 +205,72 @@ export default function Send() {
                 ))}
               </div>
             </>)}
+            {step === 3 && (<>
+              <h2 className="font-display text-2xl">Your message</h2>
+              <TextField label="Title" optional value={f.title} onChange={(e) => set("title", e.target.value)} maxLength={60} />
+              <SelectField label="Category" optional value={f.category} onChange={(e) => set("category", e.target.value)}>
+                {categories.map((c) => <option key={c}>{c}</option>)}
+              </SelectField>
+              <TextArea label="Message" value={f.message} onChange={(e) => set("message", e.target.value)} error={errs.message} maxLength={MAX_MSG + 200}
+                hint={`${f.message.length}/${MAX_MSG} characters`} placeholder="Write from the heart…" />
+              <TextField label="Clue" optional value={f.hint} onChange={(e) => set("hint", e.target.value)} maxLength={120} placeholder="e.g. We sit near each other in class" />
+              {designKind(f.design) === "envelope" && (
+                <div className="space-y-3 rounded-2xl border-2 border-blush-100 p-3">
+                  <p className="flex items-center gap-2 text-sm font-semibold"><MusicIcon className="h-5 w-5 text-blush-500" />Song <span className="font-normal text-ink/60">(optional)</span></p>
+                  <TextField label="Spotify link" value={f.songUrl} onChange={(e) => set("songUrl", e.target.value)} inputMode="url" autoCapitalize="none" autoComplete="off" spellCheck={false} placeholder="https://open.spotify.com/track/…" error={errs.song} />
+                  {spotifyId(f.songUrl) && (
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <TimeField label="Start" value={f.songStart} onChange={(v) => { set("songStart", v); const a = parseTime(v), b = parseTime(f.songEnd); if (!Number.isNaN(a) && (Number.isNaN(b) || b <= a || b - a > MAX_SONG_SECONDS)) set("songEnd", fmtTime(a + 30)); }} />
+                      <TimeField label="End" value={f.songEnd} onChange={(v) => set("songEnd", v)} />
+                      <p className="-mt-1 text-xs text-ink/60 sm:col-span-2">{clipSecs(f) > 0 ? `${clipSecs(f)}s` : ""} · max 1 min</p>
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="rounded-2xl border-2 border-blush-100 p-3">
+                <Toggle label="Password" checked={usePw} onChange={setUsePw} />
+                {usePw && (
+                  <div className="mt-3 space-y-3">
+                    <TextField label="Type" value={f.pwType} onChange={(e) => set("pwType", e.target.value)} error={errs.pwType} maxLength={40} placeholder='e.g. "Your birthday!" or "Hobbies"' />
+                    <TextField label="Hint" value={f.pwHint} onChange={(e) => set("pwHint", e.target.value)} error={errs.pwHint} maxLength={120} placeholder="e.g. You always do this every morning" />
+                    <TextField label="Answer" value={f.pwAnswer} onChange={(e) => set("pwAnswer", e.target.value)} error={errs.pwAnswer} maxLength={80} autoComplete="off" hint="Not case sensitive" />
+                  </div>
+                )}
+              </div>
+            </>)}
             {step === 4 && (<>
-              <h2 className="font-display text-2xl">5. Preview and delivery</h2>
+              <h2 className="font-display text-2xl">Send</h2>
               <div className="rounded-2xl bg-blush-50 p-4 text-center">
                 <GiftArt design={f.design} className="mx-auto h-24 w-24" />
                 <p className="text-xs text-ink/60">{designName(f.design)} for <strong>{f.name || "…"}</strong> · {f.category}</p>
                 {f.title && <p className="mt-1 font-display text-lg">{f.title}</p>}
                 <p className="mt-2 whitespace-pre-wrap font-script text-sm">{f.message.slice(0, 220)}{f.message.length > 220 ? "…" : ""}</p>
-                {f.hint && <p className="mt-2 text-xs italic text-ink/70">Hint: {f.hint}</p>}
+                {f.hint && <p className="mt-2 text-xs italic text-ink/70">{f.hint}</p>}
                 {usePw && <p className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-blush-700"><LockIcon className="h-4 w-4" /> Password: {f.pwType}</p>}
               </div>
-              <fieldset className="space-y-2">
-                <legend className="text-sm font-semibold">How should it be delivered?</legend>
-                {([
-                  ["link", "Private gift link (default)", "You get a link to share manually. Only people with the link can open it."],
-                  ["user", "A registered Psst! user", "Deliver it straight into their inbox."],
-                  ["search", "Searchable mystery gift (opt-in)", "They can discover a generic gift card by searching your keywords, but still need a link, claim code, or account to open it."],
-                ] as [Delivery, string, string][]).map(([v, t, d]) => (
-                  <label key={v} className={`flex cursor-pointer gap-3 rounded-2xl border-2 p-3 ${f.delivery === v ? "border-blush-500 bg-blush-50" : "border-blush-100"}`}>
-                    <input type="radio" name="delivery" checked={f.delivery === v} onChange={() => set("delivery", v)} className="mt-1 h-5 w-5 accent-blush-500" />
-                    <span><span className="block text-sm font-semibold">{t}</span><span className="block text-xs text-ink/70">{d}</span></span>
-                  </label>
-                ))}
-                {errs.delivery && <p role="alert" className="text-xs font-medium text-red-700">{errs.delivery}</p>}
+              <fieldset>
+                <legend className="sr-only">Who can open it</legend>
+                <div className="grid grid-cols-3 gap-2">
+                  {([
+                    ["search", "Public", "Anyone can find it", <GlobeIcon key="g" className="h-8 w-8" />],
+                    ["user", "Private", "One person", <UserTagIcon key="u" className="h-8 w-8" />],
+                    ["link", "Link only", "Only the link", <LinkIcon key="l" className="h-8 w-8" />],
+                  ] as [Delivery, string, string, ReactNode][]).map(([v, t, d, icon]) => (
+                    <label key={v} className={`press flex cursor-pointer flex-col items-center gap-1 rounded-2xl border-2 p-3 text-center has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-blush-700 ${f.delivery === v ? "border-blush-500 bg-blush-50 text-blush-700" : "border-blush-100 text-ink/70"}`}>
+                      <input type="radio" name="delivery" className="sr-only" checked={f.delivery === v} onChange={() => set("delivery", v)} />
+                      {icon}
+                      <span className="text-sm font-bold">{t}</span>
+                      <span className="text-[11px] leading-tight">{d}</span>
+                    </label>
+                  ))}
+                </div>
+                {errs.delivery && <p role="alert" className="mt-2 text-xs font-medium text-red-700">{errs.delivery}</p>}
               </fieldset>
-              {f.delivery === "user" && <TextField label="Their Psst! username" value={f.username} onChange={(e) => set("username", e.target.value)} error={errs.username} />}
+              {f.delivery === "user" && <TextField label="Their username" value={f.username} onChange={(e) => set("username", e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 20))} error={errs.username} autoCapitalize="none" autoComplete="off" spellCheck={false} />}
               <div>
                 <label className="flex items-start gap-3 text-sm">
                   <input type="checkbox" checked={f.agree} onChange={(e) => set("agree", e.target.checked)} className="mt-1 h-5 w-5 accent-blush-500" />
-                  <span>This message follows the <Link to="/guidelines" className="underline">Community Guidelines</Link>. It has no threats, harassment, or other harmful content.</span>
+                  <span>Nothing harmful in it.</span>
                 </label>
                 {errs.agree && <p role="alert" className="mt-1 text-xs font-medium text-red-700">{errs.agree}</p>}
               </div>
@@ -206,16 +278,18 @@ export default function Send() {
           </div>
           <div className="mt-6 flex justify-between gap-3">
             <Button variant="ghost" onClick={back} disabled={step === 0}>Back</Button>
-            <Button onClick={next} disabled={busy}>{busy ? "Wrapping…" : step === 4 ? "Wrap my gift" : "Next →"}</Button>
+            <Button onClick={next} disabled={busy}>{busy ? "…" : step === 4 ? "Send" : "Next"}</Button>
           </div>
         </Card>
-        <div className="mt-4 space-y-3">{sendErr && <p role="alert" className="text-sm font-medium text-red-700">{sendErr}</p>}<Notice>Messages are encrypted on the server. Never include threats or private details about someone.</Notice></div>
+        {!wide && step === 3 && <div className="a-fade mt-6">{letter}</div>}
+        <div className="mt-4">{sendErr && <p role="alert" className="text-sm font-medium text-red-700">{sendErr}</p>}</div>
       </div>
 
-      <aside className="hidden text-center md:block" aria-hidden="true">
-        <GiftArt design={f.design} className="a-float mx-auto h-48 w-48 drop-shadow-lg" />
-        <p className="mt-3 font-script text-ink/70">Shhh… it's a secret!</p>
-      </aside>
+      {wide && (
+        <aside className="sticky top-4 self-start text-center">
+          {step === 3 ? letter : <GiftArt design={f.design} className="a-float mx-auto h-48 w-48 drop-shadow-lg" />}
+        </aside>
+      )}
     </div>
   );
 }

@@ -5,7 +5,7 @@ import { GearIcon, LinesIcon, LinkIcon, LockIcon, PencilIcon, UserIcon } from ".
 import { Button, ButtonLink, Card, HeartIcon, Modal, SelectField, Sparkle, TextArea, TextField, Toggle } from "../components/ui";
 import { ago, api, ApiError, refreshMe, useLoad, type Me } from "../lib/api";
 import { Link, navigate } from "../lib/router";
-import { validSocialUrl } from "../lib/validate";
+import { nicknameError, validSocialUrl } from "../lib/validate";
 
 const GENDERS = ["Prefer not to say", "Female", "Male", "Non-binary", "Other"];
 const tabs = ["All", "Sent", "Received", "Links"] as const;
@@ -168,7 +168,7 @@ function EditForm({ me, onClose }: { me: Me; onClose: () => void }) {
   const set = <K extends keyof typeof d>(k: K, v: (typeof d)[K]) => setD((p) => ({ ...p, [k]: v }));
   const save = async () => {
     const e: Record<string, string> = {};
-    if (!d.displayName.trim()) e.displayName = "Display name is required.";
+    if (d.displayName.trim() !== me.displayName) { const ne = nicknameError(d.displayName); if (ne) e.displayName = ne; }
     if (!validSocialUrl(d.facebook, "facebook")) e.facebook = "Use an https://facebook.com link.";
     if (!validSocialUrl(d.instagram, "instagram")) e.instagram = "Use an https://instagram.com link.";
     if (!validSocialUrl(d.tiktok, "tiktok")) e.tiktok = "Use an https://tiktok.com link.";
@@ -181,8 +181,7 @@ function EditForm({ me, onClose }: { me: Me; onClose: () => void }) {
   };
   return (
     <Modal title="Edit profile" onClose={onClose}>
-      <TextField label="Display name" value={d.displayName} onChange={(e) => set("displayName", e.target.value)} error={errs.displayName} maxLength={40}
-        hint="You can change your display name 3 times a day." />
+      <TextField label="Nickname" value={d.displayName} onChange={(e) => set("displayName", e.target.value)} error={errs.displayName} maxLength={20} hint="8-20 characters · 3 changes a day" />
       <SelectField label="Gender" optional value={d.gender} onChange={(e) => set("gender", e.target.value)}>
         <option value="">Not set</option>
         {GENDERS.map((g) => <option key={g}>{g}</option>)}

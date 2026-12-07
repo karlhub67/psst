@@ -1,3 +1,4 @@
+import PageBar from "../components/PageBar";
 import { Notice } from "../components/ui";
 
 type Doc = { title: string; sections: [string, string][] };
@@ -62,9 +63,10 @@ const docs: Record<string, Doc> = {
 export default function Legal({ slug }: { slug: keyof typeof docs }) {
   const d = docs[slug];
   return (
-    <article className="mx-auto max-w-3xl px-4 py-10">
-      <h1 className="font-display text-4xl text-blush-700">{d.title}</h1>
-      <div className="mt-4">
+    <>
+    <PageBar title={d.title} to="/settings" />
+    <article className="mx-auto max-w-3xl px-4 py-6">
+      <div>
         <Notice tone="warn">
           <strong>DRAFT, not yet legally reviewed.</strong> To complete before launch: [WEBSITE OWNER / LEGAL ENTITY], [CONTACT EMAIL], [PRIVACY CONTACT], [EFFECTIVE DATE], [APPLICABLE JURISDICTION].
         </Notice>
@@ -78,5 +80,6 @@ export default function Legal({ slug }: { slug: keyof typeof docs }) {
         ))}
       </div>
     </article>
+    </>
   );
 }

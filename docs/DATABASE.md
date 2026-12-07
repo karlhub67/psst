@@ -31,3 +31,16 @@ New tables:
 
 Deleting an account also deletes its `gift_attempts` and `maybe_dismissed` rows. The `rate` table is reused for the display-name limit (`name:<user id>`),
 password tries (`pw:<ip>`, `pwg:<gift>:<ip>`) and "Maybe for you" (`maybe:<ip>`).
+
+## Migration 0004 (`migrations/0004_feed.sql`)
+
+The public Home feed. All tables are created by `ensureSchema` on the first request, like the others.
+
+| Table | Columns | Notes |
+|---|---|---|
+| `posts` | `id` (`p_…`), `user_id`, `kind` (`text` or `note`), `caption`, `body`, `hidden`, `created_at` | Public by design, stored as plain text (not encrypted). |
+| `post_hearts` | `post_id`, `user_id` (primary key together) | One heart per person per post. Counts are computed, not stored. |
+| `post_comments` | `id` (`c_…`), `post_id`, `user_id`, `body`, `hidden`, `created_at` | Max 300 per post. |
+| `post_reports` | `post_id`, `comment_id`, `who`, `reason`, `created_at` | One report per person per item. 3 different reporters hide it. |
+
+Usernames: unique, 8-20 characters, `a-z` and `0-9` only, starting with a letter, stored lowercase. Nicknames (`users.display_name`): 8-20 characters. Older, shorter names keep working; the new rules apply to new accounts and to nickname changes.

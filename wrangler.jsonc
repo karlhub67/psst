@@ -4,9 +4,11 @@
   "main": "worker/index.ts",
   "compatibility_date": "2025-09-01",
   "assets": {
-    // Serve the React app; send /api/* to the Worker first.
+    // Serve the React app; send /api/* to the Worker first. /gift/* also goes through the Worker so chat apps get a
+    // preview card (worker/index.ts); everyone else is passed straight on to the app.
+    "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": ["/api/*", "/gift/*"]
   },
   "observability": { "enabled": true },
   // D1 database. Cloudflare creates it for you on first deploy (no id needed).

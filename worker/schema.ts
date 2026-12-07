@@ -47,6 +47,24 @@ export const SCHEMA: string[] = [
   `CREATE INDEX IF NOT EXISTS attempts_who ON gift_attempts(who, locked)`,
   // "Maybe for you" cards a user dismissed. k is a per-user keyed hash, not a gift id.
   `CREATE TABLE IF NOT EXISTS maybe_dismissed (user_id TEXT NOT NULL, k TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (user_id, k))`,
+  // ---- migrations/0004_feed.sql ----
+  // Public feed. Plain text only (no photos, files or links, see lib/safety.ts). Posts are public on purpose, so they are not encrypted.
+  // hidden = 1 after 3 different people report it. Counts (hearts, comments) are computed, not stored, so they can't drift.
+  `CREATE TABLE IF NOT EXISTS posts (
+    id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'text', caption TEXT NOT NULL DEFAULT '', body TEXT NOT NULL,
+    hidden INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS posts_feed ON posts(hidden, created_at)`,
+  `CREATE INDEX IF NOT EXISTS posts_user ON posts(user_id, created_at)`,
+  `CREATE TABLE IF NOT EXISTS post_hearts (post_id TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY (post_id, user_id))`,
+  `CREATE INDEX IF NOT EXISTS hearts_user ON post_hearts(user_id)`,
+  `CREATE TABLE IF NOT EXISTS post_comments (
+    id TEXT PRIMARY KEY, post_id TEXT NOT NULL, user_id TEXT NOT NULL, body TEXT NOT NULL, hidden INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS comments_post ON post_comments(post_id, created_at)`,
+  `CREATE INDEX IF NOT EXISTS comments_user ON post_comments(user_id)`,
+  // One row per (post, comment or '', reporter). Three different reporters hide the post or comment.
+  `CREATE TABLE IF NOT EXISTS post_reports (
+    post_id TEXT NOT NULL, comment_id TEXT NOT NULL DEFAULT '', who TEXT NOT NULL, reason TEXT NOT NULL, created_at INTEGER NOT NULL,
+    PRIMARY KEY (post_id, comment_id, who))`,
 ];
 
 /**

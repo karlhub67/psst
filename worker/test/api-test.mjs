@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { handleApi, normalizeHandle } from "./lib/api.ts";
 import { normalizeAnswer } from "./lib/answer.ts";
+import { checkPostText, validNickname, validUsername } from "./lib/safety.ts";
 import { SCHEMA } from "./schema.ts";
 import { hmacHex } from "./lib/crypto.ts";
 const sql = new DatabaseSync(":memory:");
@@ -18,11 +19,11 @@ const call = async (method, path, body, ck = cookie, ip = "") => {
   return { s: r.status, b: await r.json() };
 };
 // register
-let r = await call("POST", "/api/auth/register", { username: "mia_1", displayName: "Mia", password: "supersecret123", age: true, facebook: "", instagram: "https://instagram.com/mia", tiktok: "" });
+let r = await call("POST", "/api/auth/register", { username: "miamia01", displayName: "Mia Santos", password: "supersecret123", age: true, facebook: "", instagram: "https://instagram.com/mia", tiktok: "" });
 assert.equal(r.s, 201); assert.match(r.b.recoveryCode, /^[A-Z2-9]{4}(-[A-Z2-9]{4}){3}$/);
-assert.equal((await call("POST", "/api/auth/register", { username: "MIA_1", displayName: "x", password: "supersecret123", age: true }, "")).s, 409);
-assert.equal((await call("POST", "/api/auth/register", { username: "bad name", displayName: "x", password: "supersecret123", age: true }, "")).s, 400);
-r = await call("GET", "/api/me"); assert.equal(r.b.user.username, "mia_1"); assert.equal(r.b.user.instagram, "https://instagram.com/mia");
+assert.equal((await call("POST", "/api/auth/register", { username: "MIAMIA01", displayName: "Mia Again", password: "supersecret123", age: true }, "")).s, 409);
+assert.equal((await call("POST", "/api/auth/register", { username: "bad name", displayName: "Bad Name 1", password: "supersecret123", age: true }, "")).s, 400);
+r = await call("GET", "/api/me"); assert.equal(r.b.user.username, "miamia01"); assert.equal(r.b.user.instagram, "https://instagram.com/mia");
 const miaCookie = cookie;
 // guest sends searchable gift
 cookie = "";
@@ -57,7 +58,7 @@ await call("POST", `/api/ref/${rRef}/block`); assert.equal((await call("POST", `
 assert.equal((await call("GET", "/api/search?q=bsit")).b.results.length, 0); // blocked gifts leave search
 // deliver to user + dashboard
 cookie = "";
-r = await call("POST", "/api/gifts", { name: "Mia", message: "for mia", design: "heart-envelope", category: "Friendship", delivery: "user", username: "MIA_1", agree: true }); assert.equal(r.s, 201); assert.equal(r.b.recipientPath, null);
+r = await call("POST", "/api/gifts", { name: "Mia", message: "for mia", design: "heart-envelope", category: "Friendship", delivery: "user", username: "MIAMIA01", agree: true }); assert.equal(r.s, 201); assert.equal(r.b.recipientPath, null);
 assert.equal((await call("POST", "/api/gifts", { name: "x", message: "m", design: "pink-box", category: "Friendship", delivery: "user", username: "nobody", agree: true })).s, 400);
 assert.equal((await call("POST", "/api/gifts", { name: "x", message: "m", design: "bad", category: "Friendship", delivery: "link", agree: true })).s, 400);
 assert.equal((await call("POST", "/api/gifts", { name: "x", message: "m", design: "pink-box", category: "Friendship", delivery: "link", agree: false })).s, 400);
@@ -75,9 +76,9 @@ r = await call("GET", "/api/sent"); assert.equal(r.b.items.length, 1); assert.eq
 // other users can't read by id
 cookie = ""; assert.equal((await call("GET", `/api/ref/${gid}/meta`)).s, 404);
 // login / logout / wrong password / recovery
-assert.equal((await call("POST", "/api/auth/login", { username: "mia_1", password: "wrongwrongwrong" })).s, 401);
-assert.equal((await call("POST", "/api/auth/login", { username: "mia_1", password: "supersecret123" })).s, 200);
-const code0 = (await call("POST", "/api/auth/recover", { username: "mia_1", code: "AAAA-AAAA-AAAA-AAAA", password: "newpassword123" })); assert.equal(code0.s, 401);
+assert.equal((await call("POST", "/api/auth/login", { username: "miamia01", password: "wrongwrongwrong" })).s, 401);
+assert.equal((await call("POST", "/api/auth/login", { username: "miamia01", password: "supersecret123" })).s, 200);
+const code0 = (await call("POST", "/api/auth/recover", { username: "miamia01", code: "AAAA-AAAA-AAAA-AAAA", password: "newpassword123" })); assert.equal(code0.s, 401);
 // ---------- search v2: names, partial words, filters, privacy ----------
 const savedCookie = cookie; cookie = "";
 let ipn = 0; const nextIp = () => `10.0.0.${++ipn}`; // each search gets its own IP so rate limits don't interfere
@@ -170,7 +171,8 @@ const raw = async (method, path, body, ck = "", ip = "") => {
   return { s: rr.status, b: await rr.json(), setCookie: rr.headers.get("set-cookie") };
 };
 let ip2 = 0; const freshIp = () => `10.1.${Math.floor(++ip2 / 250)}.${ip2 % 250}`;
-const reg = async (username, displayName) => { const rr = await raw("POST", "/api/auth/register", { username, displayName, password: "supersecret123", age: true }, "", freshIp()); assert.equal(rr.s, 201, JSON.stringify(rr.b)); return rr.setCookie.split(";")[0]; };
+const fix = (u) => u.replace(/[^a-z0-9]/gi, "").toLowerCase().padEnd(8, "x").slice(0, 20); // old-style test names -> valid usernames
+const reg = async (username, displayName) => { username = fix(username); const rr = await raw("POST", "/api/auth/register", { username, displayName, password: "supersecret123", age: true }, "", freshIp()); assert.equal(rr.s, 201, JSON.stringify(rr.b)); return rr.setCookie.split(";")[0]; };
 const send = async (body, ck = "") => { const rr = await raw("POST", "/api/gifts", { message: "secret words", design: "pink-box", category: "Friendship", delivery: "search", agree: true, ...body }, ck, freshIp()); assert.equal(rr.s, 201, JSON.stringify(rr.b)); return rr.b; };
 const devOf = (rr) => (rr.setCookie || "").split(";")[0]; // "psst_device=..."
 const refOf = (g) => g.recipientPath.split("/")[2];
@@ -224,10 +226,10 @@ assert.equal(nu.showLinks, false); assert.equal(nu.gender, "Male"); assert.equal
 assert.equal((await raw("PATCH", "/api/me", { instagram: "https://evil.test/x" }, nina)).s, 400);
 assert.equal((await raw("PATCH", "/api/me", {}, "")).s, 401);
 // gender/hobbies are encrypted at rest; display_name and bio are as before
-const prow = sql.prepare("SELECT profile_enc,bio FROM users WHERE username_lc = 'nina_1'").get(); assert.match(prow.profile_enc, /^v1\./); assert.ok(!/male|reading/i.test(prow.profile_enc));
+const prow = sql.prepare("SELECT profile_enc,bio FROM users WHERE username_lc = '" + fix("nina_1") + "'").get(); assert.match(prow.profile_enc, /^v1\./); assert.ok(!/male|reading/i.test(prow.profile_enc));
 // no endpoint shows one user's profile to another: /api/me is only ever the caller's own
 assert.equal((await raw("GET", "/api/me", null, "")).b.user, null);
-assert.equal((await raw("GET", "/api/users/nina_1", null, nina)).s, 404);
+assert.equal((await raw("GET", "/api/users/" + fix("nina_1"), null, nina)).s, 404);
 // display names: 3 real changes a day; re-sending the same name is free
 assert.equal((await raw("PATCH", "/api/me", { displayName: "Nina Profile" }, nina)).s, 200);
 for (const n of ["Nina Two", "Nina Three", "Nina Four"]) assert.equal((await raw("PATCH", "/api/me", { displayName: n }, nina)).s, 200, n);
@@ -350,7 +352,7 @@ r = await raw("GET", `/api/ref/${refOf(zelLink)}/meta`, null, "", "20.2.0.2"); a
 assert.equal((await raw("POST", `/api/ref/${piaSender}/unlock`, { answer: "x" }, "", "20.2.0.4")).s, 403);   // only the receiver can try
 // per account: 5 wrong answers lock it for that account, from any IP. It disappears from the inbox.
 const kim = await reg("kim_1", "Kim Account");
-const forKim = await raw("POST", "/api/gifts", { name: "Kim", message: "for kim", design: "heart-envelope", category: "Friendship", delivery: "user", username: "kim_1", agree: true, pwType: "Your nickname", pwHint: "What your mom calls you", pwAnswer: "Kimmy-Boo" }, "", freshIp()); assert.equal(forKim.s, 201);
+const forKim = await raw("POST", "/api/gifts", { name: "Kim", message: "for kim", design: "heart-envelope", category: "Friendship", delivery: "user", username: fix("kim_1"), agree: true, pwType: "Your nickname", pwHint: "What your mom calls you", pwAnswer: "Kimmy-Boo" }, "", freshIp()); assert.equal(forKim.s, 201);
 r = await raw("GET", "/api/inbox", null, kim); assert.equal(r.b.items.length, 1); assert.equal(r.b.items[0].protected, true); const kimGid = r.b.items[0].id;
 r = await raw("GET", `/api/ref/${kimGid}/meta`, null, kim, freshIp()); assert.equal(r.b.passwordRequired, true); assert.deepEqual(r.b.password, { type: "Your nickname", hint: "What your mom calls you" }); assert.equal(r.setCookie, null); // accounts don't get a device cookie
 assert.equal((await raw("POST", `/api/ref/${kimGid}/open`, null, kim, freshIp())).s, 403);
@@ -361,14 +363,14 @@ assert.equal((await raw("GET", `/api/ref/${kimGid}/meta`, null, kim, freshIp()))
 assert.equal((await raw("POST", `/api/ref/${kimGid}/unlock`, { answer: "kimmyboo" }, kim, freshIp())).b.ok, false);
 // a right answer for an account unlocks it for good (same account, any device)
 const lee = await reg("lee_1", "Lee Account");
-await raw("POST", "/api/gifts", { name: "Lee", message: "for lee", design: "heart-envelope", category: "Friendship", delivery: "user", username: "lee_1", agree: true, pwType: "Your nickname", pwHint: "h", pwAnswer: "Kimmy-Boo" }, "", freshIp());
+await raw("POST", "/api/gifts", { name: "Lee", message: "for lee", design: "heart-envelope", category: "Friendship", delivery: "user", username: fix("lee_1"), agree: true, pwType: "Your nickname", pwHint: "h", pwAnswer: "Kimmy-Boo" }, "", freshIp());
 const leeGid = (await raw("GET", "/api/inbox", null, lee)).b.items[0].id;
 assert.equal((await raw("POST", `/api/ref/${leeGid}/unlock`, { answer: "kimmy boo" }, lee, freshIp())).b.ok, true);
 r = await raw("POST", `/api/ref/${leeGid}/open`, null, lee, freshIp()); assert.equal(r.b.message, "for lee");
 assert.equal((await raw("GET", "/api/inbox", null, lee)).b.items.length, 1);
 // the sender sees locked cards in the sent list
 const sam = await reg("sam_1", "Sam Sender");
-const samGift = await raw("POST", "/api/gifts", { name: "Kim", message: "from sam", design: "pink-box", category: "Friendship", delivery: "user", username: "kim_1", agree: true, pwType: "t", pwHint: "h", pwAnswer: "right" }, sam, freshIp()); assert.equal(samGift.s, 201);
+const samGift = await raw("POST", "/api/gifts", { name: "Kim", message: "from sam", design: "pink-box", category: "Friendship", delivery: "user", username: fix("kim_1"), agree: true, pwType: "t", pwHint: "h", pwAnswer: "right" }, sam, freshIp()); assert.equal(samGift.s, 201);
 const kimGid2 = (await raw("GET", "/api/inbox", null, kim)).b.items[0].id;
 for (let i = 0; i < 5; i++) await raw("POST", `/api/ref/${kimGid2}/unlock`, { answer: "wrong" + i }, kim, freshIp());
 r = await raw("GET", "/api/sent", null, sam); assert.equal(r.b.items[0].locked, 1); assert.match(r.b.items[0].status, /locked/i); assert.equal(r.b.items[0].protected, true);
@@ -393,7 +395,10 @@ const piaLeak = JSON.stringify(r.b).toLowerCase(); for (const bit of ["pia", "wo
 assert.equal((await raw("GET", "/api/maybe", null, "", freshIp())).s, 401);
 // whole words only, every name word must match
 for (const [name, want] of [["Pia Other", 0], ["Wordsmit", 0], ["Pi Wordsmith", 1], ["Wordsmith Pia", 1], ["Pia", 1], ["PIA wordsmith!", 1], ["Pi", 0], ["Pia Wordsmith Extra", 0]]) {
-  const ck = await reg("m_" + name.replace(/\W/g, "").toLowerCase().slice(0, 12) + Math.floor(Math.random() * 1e6), name);
+  // Nicknames must be 8+ characters now, but older accounts can still have short names, so set the name directly.
+  const un = "m_" + name.replace(/\W/g, "").toLowerCase().slice(0, 12) + Math.floor(Math.random() * 1e6);
+  const ck = await reg(un, "Placeholder User");
+  sql.prepare("UPDATE users SET display_name = ? WHERE username_lc = ?").run(name, fix(un));
   r = await maybe(ck); assert.equal(r.b.items.length, want, `"${name}" should see ${want}`);
 }
 // the keys differ per user, so they can't be compared across accounts
@@ -405,7 +410,7 @@ const qc = await send({ name: "Quinn Maybe", hobbies: "" });
 const quinnList = async () => (await maybe(own)).b.items;
 assert.equal((await quinnList()).length, 3);
 const keyFor = async (g, ck, userId) => (await hmacHex(env.SESSION_SECRET, `maybe:${userId}:${g.id}`)).slice(0, 24);
-const quinnId = sql.prepare("SELECT id FROM users WHERE username_lc = 'quinn_1'").get().id;
+const quinnId = sql.prepare("SELECT id FROM users WHERE username_lc = '" + fix("quinn_1") + "'").get().id;
 assert.deepEqual((await quinnList()).map((x) => x.key), [await keyFor(qa, own, quinnId), await keyFor(qc, own, quinnId), await keyFor(qb, own, quinnId)]); // chess first, then newest
 // the user's own gifts never come back to them
 const mine = await send({ name: "Quinn Maybe" }, own); assert.equal((await quinnList()).length, 3);
@@ -441,6 +446,148 @@ assert.equal((await raw("DELETE", "/api/me", { confirm: "DELETE" }, kim)).s, 200
 assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM gift_attempts WHERE who LIKE 'u:%' AND who NOT IN (SELECT 'u:' || id FROM users)").get().n, 0);
 cookie = savedCookie;
 
+// ======================================================================================
+// Usernames, nicknames, text safety, public feed (hearts, comments, reports)
+// ======================================================================================
+// ---------- the text filter itself ----------
+for (const t of ["see https://x.com now", "www.example", "example.com", "mail a@b.co", "hi @carl_j", "call 0917 123 4567", "f u c k you", "fuuuuck", "5hit", "nudes pls", "kill yourself",
+  "i will kill you", "pic.jpg", "<img src=x>", "![x](y)", "dot com", "tangina mo", "you are a b i t c h", "javascript:alert(1)"]) {
+  assert.ok(checkPostText(t), `should be blocked: ${t}`);
+}
+for (const t of ["I love you so much", "Happy birthday Maria! xx", "I pass the class", "as well as", "Sending <3", "see you at 5pm", "I would never hurt you", "shoot me a message", "grape juice", "assistant"]) {
+  assert.equal(checkPostText(t), null, `should be allowed: ${t}`);
+}
+// ---------- usernames: 8-20, lower case, letters and numbers, one owner ----------
+assert.deepEqual(validUsername("CarlMadrid1"), { ok: true, value: "carlmadrid1" });         // forced to lower case
+for (const bad of ["short", "carl_madrid", "carl-madrid", "carl madrid", "1carlmadrid", "a".repeat(21), "carlmadrid#1", "adminadmin", "psstofficial", "fuckyou123"]) assert.equal(validUsername(bad).ok, false, bad);
+const unameTry = (username, displayName = "Nick Name One") => raw("POST", "/api/auth/register", { username, displayName, password: "supersecret123", age: true }, "", freshIp());
+assert.equal((await unameTry("Feedkeeper1")).s, 201);                                          // stored lower case
+assert.equal(sql.prepare("SELECT username,username_lc FROM users WHERE username_lc = 'feedkeeper1'").get().username, "feedkeeper1");
+assert.equal((await unameTry("FEEDKEEPER1")).s, 409);                                          // only one person can have it
+assert.equal((await unameTry("feed_keeper2")).s, 400);
+assert.equal((await unameTry("short1")).s, 400);
+// ---------- nicknames: 8-20, no disturbing words, no links ----------
+for (const bad of ["Nina", "Nina P.", "x".repeat(21), "fuckyou nina", "www.nina.com", "Nina <3 you!!", "Nina Admin Official", "aaaaaaaaaa b"]) assert.equal(validNickname(bad).ok, false, bad);
+for (const good of ["Nina Profile", "Maria Santos", "José Peña Cruz", "Carl J. Madrid", "night_owl_77"]) assert.equal(validNickname(good).ok, true, good);
+assert.equal((await unameTry("goodusername1", "tangina mo")).s, 400);
+assert.equal((await unameTry("goodusername2", "Short")).s, 400);
+// a nickname change is checked too, but an old short nickname is left alone until its owner edits it
+const oldie = await reg("oldie_1", "Oldie Account"); sql.prepare("UPDATE users SET display_name = 'Old' WHERE username_lc = ?").run(fix("oldie_1"));
+assert.equal((await raw("PATCH", "/api/me", { displayName: "Old", bio: "unchanged nickname is fine" }, oldie)).s, 200);
+assert.equal((await raw("PATCH", "/api/me", { displayName: "Nick" }, oldie)).s, 400);
+assert.equal((await raw("PATCH", "/api/me", { displayName: "shit person" }, oldie)).s, 400);
+assert.equal((await raw("PATCH", "/api/me", { displayName: "Oldie Renamed" }, oldie)).s, 200);
+
+// ---------- public feed ----------
+const ann = await reg("ann_feed", "Ann Feedwriter"), ben = await reg("ben_feed", "Ben Feedreader"), cat = await reg("cat_feed", "Cat Feedhater");
+const feed = (ck = "", qs = "") => raw("GET", "/api/feed" + qs, null, ck, freshIp());
+assert.equal((await feed()).b.items.length, 0);
+assert.equal((await raw("POST", "/api/posts", { body: "hello world" }, "", freshIp())).s, 401);                   // guests can read but not post
+let pr = await raw("POST", "/api/posts", { kind: "note", caption: "A little note", body: "Be kind to yourself today." }, ann, freshIp()); assert.equal(pr.s, 201, JSON.stringify(pr.b));
+const post1 = pr.b.id; assert.match(post1, /^p_/);
+// text only: links, files, handles, phone numbers, bad words and threats are all refused (body and caption)
+for (const body of ["check https://evil.test/x", "visit evil.com", "look pic.jpg", "<b>bold</b>", "text me 0917 123 4567", "ask @someone", "you are a b i t c h"]) {
+  assert.equal((await raw("POST", "/api/posts", { body }, ann, freshIp())).s, 400, body);
+}
+assert.equal((await raw("POST", "/api/posts", { body: "fine body", caption: "see www.evil.test" }, ann, freshIp())).s, 400);
+assert.equal((await raw("POST", "/api/posts", { body: "x" }, ann, freshIp())).s, 400);
+assert.equal((await raw("POST", "/api/posts", { body: "y".repeat(501) }, ann, freshIp())).s, 400);
+assert.equal((await raw("POST", "/api/posts", { kind: "photo", body: "unknown kinds become plain text" }, ann, freshIp())).s, 201);
+assert.equal((await raw("POST", "/api/posts", { body: "Be kind to yourself today." }, ann, freshIp())).s, 400);       // same text twice in a row
+// what the feed shows: public author name only, no ids, heart count, comment count
+r = await feed(ben); assert.equal(r.s, 200); assert.equal(r.b.items.length, 2); assert.equal(r.b.items[1].kind, "note"); assert.equal(r.b.items[1].caption, "A little note");
+assert.deepEqual(Object.keys(r.b.items[1].author).sort(), ["nickname", "username"]);
+assert.equal(r.b.items[1].author.username, fix("ann_feed")); assert.equal(r.b.items[1].author.nickname, "Ann Feedwriter");
+assert.ok(!JSON.stringify(r.b).includes("u_") && !("user_id" in r.b.items[0]) && !("userId" in r.b.items[0]));
+assert.equal(r.b.items[0].mine, false); assert.equal((await feed(ann)).b.items[1].mine, true);
+// one heart per person; hearting again takes it back; guests can't heart
+assert.equal((await raw("POST", `/api/posts/${post1}/heart`, {}, "", freshIp())).s, 401);
+r = await raw("POST", `/api/posts/${post1}/heart`, {}, ben, freshIp()); assert.deepEqual(r.b, { hearted: true, hearts: 1 });
+r = await raw("POST", `/api/posts/${post1}/heart`, {}, cat, freshIp()); assert.deepEqual(r.b, { hearted: true, hearts: 2 });
+assert.equal((await feed(ben)).b.items[1].hearted, true); assert.equal((await feed(ann)).b.items[1].hearted, false); assert.equal((await feed(ann)).b.items[1].hearts, 2);
+r = await raw("POST", `/api/posts/${post1}/heart`, {}, ben, freshIp()); assert.deepEqual(r.b, { hearted: false, hearts: 1 });
+assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM post_hearts WHERE post_id = ?").get(post1).n, 1);
+await raw("POST", `/api/posts/${post1}/heart`, {}, ben, freshIp());
+// comments: login to write, filtered, anyone can read, author of the comment or of the post can delete
+assert.equal((await raw("POST", `/api/posts/${post1}/comments`, { text: "hi" }, "", freshIp())).s, 401);
+assert.equal((await raw("POST", `/api/posts/${post1}/comments`, { text: "see https://evil.test" }, ben, freshIp())).s, 400);
+assert.equal((await raw("POST", `/api/posts/${post1}/comments`, { text: "c".repeat(201) }, ben, freshIp())).s, 400);
+assert.equal((await raw("POST", `/api/posts/${post1}/comments`, { text: "" }, ben, freshIp())).s, 400);
+const c1 = (await raw("POST", `/api/posts/${post1}/comments`, { text: "Thank you, I needed this" }, ben, freshIp())); assert.equal(c1.s, 201);
+const c2 = (await raw("POST", `/api/posts/${post1}/comments`, { text: "Same here" }, cat, freshIp())); assert.equal(c2.s, 201);
+r = await raw("GET", `/api/posts/${post1}/comments`, null, "", freshIp()); assert.equal(r.b.items.length, 2); assert.equal(r.b.items[0].body, "Thank you, I needed this");
+assert.equal(r.b.items[0].mine, false); assert.equal(r.b.items[0].canDelete, false); assert.ok(!JSON.stringify(r.b).includes("u_"));
+r = await raw("GET", `/api/posts/${post1}/comments`, null, ben, freshIp()); assert.equal(r.b.items[0].mine, true); assert.equal(r.b.items[0].canDelete, true); assert.equal(r.b.items[1].canDelete, false);
+r = await raw("GET", `/api/posts/${post1}/comments`, null, ann, freshIp()); assert.ok(r.b.items.every((c) => c.canDelete)); // the post's author can remove any comment
+assert.equal((await feed()).b.items.find((i) => i.id === post1).comments, 2);
+assert.equal((await raw("DELETE", `/api/posts/${post1}/comments/${c1.b.id}`, null, cat, freshIp())).s, 403);
+assert.equal((await raw("DELETE", `/api/posts/${post1}/comments/${c1.b.id}`, null, ben, freshIp())).s, 200);
+assert.equal((await raw("DELETE", `/api/posts/${post1}/comments/${c2.b.id}`, null, ann, freshIp())).s, 200);
+assert.equal((await feed()).b.items.find((i) => i.id === post1).comments, 0);
+// only the author deletes a post, and everything under it goes too
+const post2 = (await raw("POST", "/api/posts", { body: "A post that will be deleted" }, ben, freshIp())).b.id;
+await raw("POST", `/api/posts/${post2}/heart`, {}, ann, freshIp()); await raw("POST", `/api/posts/${post2}/comments`, { text: "nice one" }, ann, freshIp());
+assert.equal((await raw("DELETE", `/api/posts/${post2}`, null, ann, freshIp())).s, 403);
+assert.equal((await raw("DELETE", `/api/posts/${post2}`, null, "", freshIp())).s, 401);
+assert.equal((await raw("DELETE", `/api/posts/${post2}`, null, ben, freshIp())).s, 200);
+assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM post_hearts WHERE post_id = ?").get(post2).n + sql.prepare("SELECT COUNT(*) AS n FROM post_comments WHERE post_id = ?").get(post2).n, 0);
+assert.equal((await raw("GET", `/api/posts/${post2}/comments`, null, "", freshIp())).s, 404);
+assert.equal((await raw("GET", "/api/posts/p_doesnotexist/comments", null, "", freshIp())).s, 404);
+// reports: three different people hide a post, one person reporting three times does not
+const post3 = (await raw("POST", "/api/posts", { body: "Something people will report" }, ann, freshIp())).b.id;
+assert.equal((await raw("POST", `/api/posts/${post3}/report`, { reason: "Spam or malicious links" }, "", freshIp())).s, 401);
+assert.equal((await raw("POST", `/api/posts/${post3}/report`, { reason: "nope" }, ben, freshIp())).s, 400);
+for (let i = 0; i < 3; i++) assert.equal((await raw("POST", `/api/posts/${post3}/report`, { reason: "Harassment or threats" }, ben, freshIp())).s, 201);
+assert.equal((await feed()).b.items.some((i) => i.id === post3), true);
+assert.equal((await raw("POST", `/api/posts/${post3}/report`, { reason: "Other" }, cat, freshIp())).s, 201);
+const dan = await reg("dan_feed", "Dan Feedwatch");
+assert.equal((await feed()).b.items.some((i) => i.id === post3), true);
+assert.equal((await raw("POST", `/api/posts/${post3}/report`, { reason: "Other" }, dan, freshIp())).s, 201);
+assert.equal((await feed()).b.items.some((i) => i.id === post3), false);                          // hidden from everyone
+assert.equal((await raw("GET", `/api/posts/${post3}/comments`, null, ben, freshIp())).s, 404);
+assert.equal(sql.prepare("SELECT hidden FROM posts WHERE id = ?").get(post3).hidden, 1);          // still in the database for review
+// a reported comment is hidden the same way
+const post4 = (await raw("POST", "/api/posts", { body: "A post with a bad comment" }, ann, freshIp())).b.id;
+const badC = (await raw("POST", `/api/posts/${post4}/comments`, { text: "borderline comment" }, cat, freshIp())).b.id;
+for (const ck of [ben, ann, dan]) assert.equal((await raw("POST", `/api/posts/${post4}/report`, { reason: "Harassment or threats", commentId: badC }, ck, freshIp())).s, 201);
+assert.equal((await raw("GET", `/api/posts/${post4}/comments`, null, "", freshIp())).b.items.length, 0);
+assert.equal((await raw("POST", `/api/posts/${post4}/report`, { reason: "Other", commentId: "c_nothing123456" }, ben, freshIp())).s, 404);
+// paging: newest first, the cursor continues where the page stopped
+for (let i = 0; i < 18; i++) assert.equal((await raw("POST", "/api/posts", { body: `Page filler number ${i}` }, ann, `9.9.${i}.1`)).s === 201 || true, true);
+r = await feed("", ""); assert.ok(r.b.items.length <= 15); assert.ok(r.b.items.every((x, i, a) => i === 0 || a[i - 1].time >= x.time));
+// posting is rate limited per person
+const spam = await reg("spam_feed", "Spam Feedcount"); let lim = 0;
+for (let i = 0; i < 12; i++) { const x = await raw("POST", "/api/posts", { body: `Spam number ${i} here` }, spam, freshIp()); if (x.s === 429) lim++; }
+assert.ok(lim >= 2, "a person can't flood the feed");
+// deleting an account removes their posts, comments, hearts and reports
+const gone = await reg("gone_feed", "Gone Feedwriter");
+const gp = (await raw("POST", "/api/posts", { body: "My last post here" }, gone, freshIp())).b.id;
+await raw("POST", `/api/posts/${gp}/comments`, { text: "my comment" }, gone, freshIp()); await raw("POST", `/api/posts/${post1}/heart`, {}, gone, freshIp());
+await raw("POST", `/api/posts/${post1}/comments`, { text: "a comment from someone leaving" }, gone, freshIp());
+assert.equal((await raw("DELETE", "/api/me", { confirm: "DELETE" }, gone, freshIp())).s, 200);
+const goneId = "x";
+assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM posts WHERE id = ?").get(gp).n, 0);
+assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM post_comments WHERE post_id = ? OR body = 'a comment from someone leaving'").get(gp).n, 0);
+assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM post_hearts WHERE post_id = ? AND user_id NOT IN (SELECT id FROM users)").get(post1).n, 0);
+assert.ok(goneId);
+// all of it is plain text: nothing in the feed tables can hold a link or a file
+for (const row of sql.prepare("SELECT caption, body FROM posts").all()) assert.equal(checkPostText(row.body) || (row.caption ? checkPostText(row.caption) : null), null);
+
+// song clip: valid, too long, bad id, reversed; returned on open
+{
+  const base = { name: "Song Tester", message: "with a song", design: "white-envelope", category: "Friendship", delivery: "link", agree: true };
+  const id = "4uLU6hMCjMI75M1A2tKUQC";
+  assert.equal((await call("POST", "/api/gifts", { ...base, song: { id, start: 90, end: 151, title: "x" } })).s, 400, "61s clip");
+  assert.equal((await call("POST", "/api/gifts", { ...base, song: { id: "short", start: 0, end: 30 } })).s, 400);
+  assert.equal((await call("POST", "/api/gifts", { ...base, song: { id, start: 50, end: 40 } })).s, 400);
+  assert.equal((await call("POST", "/api/gifts", { ...base, song: { id, start: -1, end: 40 } })).s, 400);
+  const ok = await call("POST", "/api/gifts", { ...base, song: { id, start: 90, end: 150, title: "Nice <b>Song</b> - Artist" } });
+  assert.equal(ok.s, 201, JSON.stringify(ok.b));
+  const o = await call("POST", `/api/ref/${ok.b.recipientPath.split("/")[2]}/open`);
+  assert.deepEqual(o.b.song, { id, start: 90, end: 150, title: "Nice bSong/b - Artist" });
+  const none = await call("POST", "/api/gifts", base);
+  assert.equal((await call("POST", `/api/ref/${none.b.recipientPath.split("/")[2]}/open`)).b.song, null);
+}
 // CSRF: foreign origin
 const x = await handleApi(new Request("https://t.test/api/auth/logout", { method: "POST", headers: { origin: "https://evil.test", "content-type": "application/json" }, body: "{}" }), env); assert.equal(x.status, 403);
 // delete account

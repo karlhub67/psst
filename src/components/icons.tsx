@@ -76,3 +76,46 @@ export const PersonFill = ({ className = "h-full w-full" }: P) => (
     <circle cx="24" cy="18" r="8" fill="currentColor" /><path d="M8 44c1.4-8.6 8-13 16-13s14.6 4.4 16 13z" fill="currentColor" />
   </svg>
 );
+
+/** Heart outline (the filled one is HeartIcon in ui.tsx). */
+export const HeartOutlineIcon = (p: P) => (
+  <Svg {...p}><path d="M12 20.4s-7.6-4.9-7.6-10.5A4.3 4.3 0 0 1 12 7.2a4.3 4.3 0 0 1 7.6 2.7c0 5.6-7.6 10.5-7.6 10.5z" /></Svg>
+);
+export const CommentIcon = (p: P) => (
+  <Svg {...p}><path d="M5.5 5h13A2.5 2.5 0 0 1 21 7.5v7a2.5 2.5 0 0 1-2.5 2.5H12l-4.5 3.5V17H5.5A2.5 2.5 0 0 1 3 14.5v-7A2.5 2.5 0 0 1 5.5 5z" /></Svg>
+);
+/** Public: a globe. */
+export const GlobeIcon = (p: P) => (
+  <Svg {...p}><circle cx="12" cy="12" r="8.6" /><path d="M3.6 12h16.8" /><path d="M12 3.4c2.6 2.4 3.9 5.3 3.9 8.6s-1.3 6.2-3.9 8.6c-2.6-2.4-3.9-5.3-3.9-8.6s1.3-6.2 3.9-8.6z" /></Svg>
+);
+/** Private: one person with a tag. */
+export const UserTagIcon = (p: P) => (
+  <Svg {...p}><circle cx="10" cy="8" r="3.5" /><path d="M3.8 19.5c.7-3.6 3.2-5.5 6.2-5.5 1.4 0 2.6.4 3.6 1.1" /><path d="M15.5 16.5l2.2-2.2 3.3.1.1 3.3-2.2 2.2z" /><path d="M19 16.6h.01" strokeWidth="2.6" /></Svg>
+);
+export const PlusIcon = (p: P) => (
+  <Svg {...p}><path d="M12 5v14M5 12h14" /></Svg>
+);
+export const FlagIcon = (p: P) => (
+  <Svg {...p}><path d="M6 21V4" /><path d="M6 4.5h11l-2 4 2 4H6" /></Svg>
+);
+export const TrashIcon = (p: P) => (
+  <Svg {...p}><path d="M4.5 7h15" /><path d="M9.5 7V4.8h5V7" /><path d="M6.5 7l.8 12a1.5 1.5 0 0 0 1.5 1.4h6.4a1.5 1.5 0 0 0 1.5-1.4L17.5 7" /><path d="M10 11v5.5M14 11v5.5" /></Svg>
+);
+export const NoteIcon = (p: P) => (
+  <Svg {...p}><path d="M5 4.5h14v10.2L14.7 19H5z" /><path d="M14.5 19v-4.5H19" /><path d="M8.5 9h7M8.5 12.5h4" /></Svg>
+);
+export const TextIcon = (p: P) => (
+  <Svg {...p}><path d="M5 6.5h14M12 6.5V19M9 19h6" /></Svg>
+);
+export const CheckIcon = (p: P) => (
+  <Svg {...p}><path d="M5 12.5l4.5 4.5L19 7.5" /></Svg>
+);
+export const MusicIcon = (p: P) => (
+  <Svg {...p}><path d="M9 18V6l10-2v12" /><circle cx="6.5" cy="18" r="2.5" /><circle cx="16.5" cy="16" r="2.5" /></Svg>
+);
+export const PlayIcon = (p: P) => (
+  <Svg {...p} fill="currentColor"><path d="M8 5.5v13l11-6.5z" /></Svg>
+);
+export const PauseIcon = (p: P) => (
+  <Svg {...p} fill="currentColor"><path d="M7 5.5h3.5v13H7zM13.5 5.5H17v13h-3.5z" /></Svg>
+);

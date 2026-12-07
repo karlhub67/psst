@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from "react";
+import PageBar from "../components/PageBar";
 import { Button, ButtonLink, Card, Modal, TextField, Toggle } from "../components/ui";
 import { api, ApiError, clearMe, refreshMe, useSession } from "../lib/api";
+import { clearDraft } from "../lib/draft";
 import { Link, navigate } from "../lib/router";
 
 const legal = [
@@ -37,7 +39,7 @@ export default function Settings() {
   const [pw, setPw] = useState("");
   const [code, setCode] = useState("");
   const [err, setErr] = useState("");
-  const logout = async () => { try { await api("/api/auth/logout", { method: "POST" }); } catch { /* ignore */ } clearMe(); navigate("/"); };
+  const logout = async () => { try { await api("/api/auth/logout", { method: "POST" }); } catch { /* ignore */ } clearDraft(); clearMe(); navigate("/"); };
   const newCode = async () => {
     setErr("");
     try { setCode((await api<{ recoveryCode: string }>("/api/me/recovery", { method: "POST", body: { password: pw } })).recoveryCode); setPw(""); }
@@ -45,7 +47,7 @@ export default function Settings() {
   };
   const del = async () => {
     setErr("");
-    try { await api("/api/me", { method: "DELETE", body: { confirm } }); clearMe(); navigate("/"); }
+    try { await api("/api/me", { method: "DELETE", body: { confirm } }); clearDraft(); clearMe(); navigate("/"); }
     catch (x) { setErr(x instanceof ApiError ? x.message : "Something went wrong."); }
   };
   const toggleLinks = async (v: boolean) => {
@@ -54,8 +56,9 @@ export default function Settings() {
   const close = () => { setModal(""); setCode(""); setPw(""); setConfirm(""); setErr(""); };
 
   return (
-    <div className="mx-auto max-w-xl space-y-3 px-4 py-8">
-      <h1 className="font-display text-3xl text-blush-700">Settings</h1>
+    <>
+    <PageBar title="Settings" to="/" />
+    <div className="mx-auto max-w-xl space-y-3 px-4 py-4">
 
       <Section title="Account">
         {!loaded ? <p className="text-sm text-ink/70">Loading…</p> : me ? (
@@ -65,7 +68,7 @@ export default function Settings() {
           </div>
         ) : (
           <>
-            <p className="text-sm text-ink/70">You're browsing as a guest. Accounts are optional for sending gifts, but you need one for an inbox, messages and a profile.</p>
+            <p className="text-sm text-ink/70">Browsing as a guest.</p>
             <div className="mt-3 flex flex-wrap gap-3"><ButtonLink to="/login">Log In</ButtonLink><ButtonLink to="/register" variant="outline">Register</ButtonLink></div>
             <p className="mt-3 text-sm"><Link to="/send" className="font-semibold text-blush-700 underline">Continue as guest</Link></p>
           </>
@@ -78,16 +81,16 @@ export default function Settings() {
         <>
           <Section title="Privacy">
             <Toggle label="Hide my social links from everyone" checked={!me.showLinks} onChange={toggleLinks} />
-            <p className="mt-2 text-xs text-ink/60">Message retention: automatic deletion after 180 days is planned but not built yet. You can delete messages yourself.</p>
+            <p className="mt-2 text-xs text-ink/60">You can delete your messages yourself.</p>
           </Section>
           <Section title="Account recovery">
-            <p className="text-sm text-ink/70">There is no email recovery. Your recovery code is the backup if you lose your password.</p>
+            <p className="text-sm text-ink/70">Your backup if you lose your password.</p>
             <Button className="mt-3" variant="outline" onClick={() => setModal("recovery")}>Make a new recovery code</Button>
           </Section>
         </>
       )}
 
-      <Section title="Legal and help"><LinkList items={legal} /></Section>
+      <Section title="Terms and policies"><LinkList items={legal} /></Section>
 
       {me && <Section title="Danger zone"><Button variant="danger" onClick={() => setModal("delete")}>Delete my account</Button></Section>}
 
@@ -115,5 +118,6 @@ export default function Settings() {
         </Modal>
       )}
     </div>
+    </>
   );
 }

@@ -1,6 +1,7 @@
 // Psst! API. Plain Request -> Response so it can be tested outside Cloudflare.
 import { COLUMNS, SCHEMA } from "../schema";
 import { normalizeAnswer } from "./answer";
+import { checkPostText, validNickname, validUsername } from "./safety";
 import { decrypt, encrypt, hashPassword, hmacHex, randomCode, randomToken, safeEqual, sha256Hex, verifyPassword } from "./crypto";
 
 export type Env = {
@@ -33,6 +34,14 @@ const DEVICE_COOKIE = "psst_device"; // random id so a guest's wrong card-passwo
 const MAX_PW_FAILS = 5;
 const NAME_CHANGES_PER_DAY = 3;
 const MAYBE_MAX = 10;
+const MAX_SONG_SECONDS = 60;
+const FEED_PAGE = 15;
+const MAX_POST = 500;
+const MAX_CAPTION = 100;
+const MAX_COMMENT = 200;
+const MAX_COMMENTS_PER_POST = 300;
+const REPORTS_TO_HIDE = 3; // different people who must report a post or comment before it is hidden
+const POST_KINDS = ["text", "note"];
 
 class HttpError extends Error {
   status: number;
@@ -355,20 +364,24 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
     if (p === "/api/auth/register" && method === "POST") {
       await rateLimit(env, req, "register", 10, 3600);
       const b = await readJson(req);
-      const username = str(b.username, 20, "Username", true);
-      if (!/^[a-zA-Z0-9_]{3,20}$/.test(username)) throw bad("Username: 3-20 letters, numbers, or underscores.");
-      const displayName = str(b.displayName, 40, "Display name", true);
+      // One person per username (UNIQUE in the database): 8-20 lowercase letters/numbers. Nickname: 8-20 characters, nothing disturbing.
+      const un = validUsername(typeof b.username === "string" ? b.username : "");
+      if (!un.ok) throw bad(un.error);
+      const username = un.value;
+      const nn = validNickname(typeof b.displayName === "string" ? b.displayName : "");
+      if (!nn.ok) throw bad(nn.error);
+      const displayName = nn.value;
       const password = typeof b.password === "string" ? b.password : "";
       if (password.length < 10 || password.length > 200) throw bad("Use a password of at least 10 characters.");
       if (b.age !== true) throw bad("You must confirm you are 18 or older.");
       const soc = await socials(b);
-      if (await env.DB.prepare("SELECT 1 FROM users WHERE username_lc = ?").bind(username.toLowerCase()).first()) throw new HttpError(409, "That username is taken.");
+      if (await env.DB.prepare("SELECT 1 FROM users WHERE username_lc = ?").bind(username).first()) throw new HttpError(409, "That username is taken.");
       const { hash, salt } = await hashPassword(password);
       const code = randomCode(4);
       const id = randomToken("u", 16);
       try {
         await env.DB.prepare("INSERT INTO users(id,username,username_lc,display_name,pw_hash,pw_salt,recovery_hash,socials_enc,show_links,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
-          .bind(id, username, username.toLowerCase(), displayName, hash, salt, await recoveryHash(env, code), await encrypt(env.APP_ENCRYPTION_KEY, JSON.stringify(soc)), b.showLinks === false ? 0 : 1, Date.now()).run();
+          .bind(id, username, username, displayName, hash, salt, await recoveryHash(env, code), await encrypt(env.APP_ENCRYPTION_KEY, JSON.stringify(soc)), b.showLinks === false ? 0 : 1, Date.now()).run();
       } catch { throw new HttpError(409, "That username is taken."); }
       const token = await newSession(env, id);
       return json({ recoveryCode: code }, 201, { "set-cookie": sessionCookie(token, SESSION_MS / 1000) });
@@ -428,11 +441,15 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       const showLinks = b.showLinks === undefined ? u.show_links : b.showLinks === false ? 0 : 1;
       let displayName = u.display_name;
       if (b.displayName !== undefined) {
-        const next = str(b.displayName, 40, "Display name", true);
-        if (next !== u.display_name) {
+        const typed = typeof b.displayName === "string" ? b.displayName.normalize("NFKC").trim().replace(/\s+/g, " ") : "";
+        if (!typed) throw bad("Nickname is required.");
+        // Only a changed nickname is checked, so older, shorter nicknames keep working until their owner edits them.
+        if (typed !== u.display_name) {
+          const nn = validNickname(typed);
+          if (!nn.ok) throw bad(nn.error);
           // Limits how fast someone can cycle names to see which "Maybe for you" cards appear.
-          await rateKey(env, `name:${u.id}`, NAME_CHANGES_PER_DAY, 86400, `You can change your display name ${NAME_CHANGES_PER_DAY} times a day. Try again tomorrow.`);
-          displayName = next;
+          await rateKey(env, `name:${u.id}`, NAME_CHANGES_PER_DAY, 86400, `You can change your nickname ${NAME_CHANGES_PER_DAY} times a day. Try again tomorrow.`);
+          displayName = nn.value;
         }
       }
       await env.DB.prepare("UPDATE users SET display_name=?, bio=?, socials_enc=?, show_links=?, profile_enc=? WHERE id=?")
@@ -450,6 +467,14 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         env.DB.prepare("DELETE FROM sessions WHERE user_id=?").bind(u.id),
         env.DB.prepare("DELETE FROM gift_attempts WHERE who=?").bind(`u:${u.id}`),
         env.DB.prepare("DELETE FROM maybe_dismissed WHERE user_id=?").bind(u.id),
+        // Feed: their posts (with everything under them), plus their hearts, comments and reports elsewhere.
+        env.DB.prepare("DELETE FROM post_hearts WHERE post_id IN (SELECT id FROM posts WHERE user_id=?)").bind(u.id),
+        env.DB.prepare("DELETE FROM post_comments WHERE post_id IN (SELECT id FROM posts WHERE user_id=?)").bind(u.id),
+        env.DB.prepare("DELETE FROM post_reports WHERE post_id IN (SELECT id FROM posts WHERE user_id=?)").bind(u.id),
+        env.DB.prepare("DELETE FROM posts WHERE user_id=?").bind(u.id),
+        env.DB.prepare("DELETE FROM post_hearts WHERE user_id=?").bind(u.id),
+        env.DB.prepare("DELETE FROM post_comments WHERE user_id=?").bind(u.id),
+        env.DB.prepare("DELETE FROM post_reports WHERE who=?").bind(u.id),
         env.DB.prepare("DELETE FROM users WHERE id=?").bind(u.id),
       ]);
       return json({ ok: true }, 200, { "set-cookie": sessionCookie("", 0) });
@@ -503,6 +528,20 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       const pwNorm = hasPw ? normalizeAnswer(pwAnswer) : "";
       if (hasPw && !pwNorm) throw bad("The password answer needs at least one letter or number.");
 
+      // Optional song clip: a Spotify track id plus a start and end in seconds. The clip may be at most 60 seconds long.
+      let song: { id: string; start: number; end: number; title: string } | null = null;
+      if (b.song !== undefined && b.song !== null) {
+        const sg = b.song as Record<string, unknown>;
+        const sid = typeof sg.id === "string" ? sg.id : "";
+        const start = Number(sg.start), end = Number(sg.end);
+        if (!/^[A-Za-z0-9]{22}$/.test(sid)) throw bad("That doesn't look like a Spotify song link.");
+        if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > 14400 || end <= start) throw bad("Pick a start and an end for the song.");
+        if (end - start > MAX_SONG_SECONDS) throw bad("The song clip can be at most 1 minute.");
+        // eslint-disable-next-line no-control-regex
+        const stitle = (typeof sg.title === "string" ? sg.title : "").replace(/[\u0000-\u001f\u007f<>]/g, "").trim().slice(0, 80);
+        song = { id: sid, start, end, title: stitle };
+      }
+
       let recipientId: string | null = null;
       if (delivery === "user") {
         const uname = str(b.username, 20, "Username", true).toLowerCase();
@@ -525,7 +564,7 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         env.DB.prepare("INSERT INTO gifts(id,sender_id,recipient_user_id,access_hash,sender_hash,claim_hash,design,category,delivery,searchable,meta_enc,title_enc,message_enc,hint_enc,created_at,pw_type_enc,pw_hint_enc,pw_hash,pw_salt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
           .bind(id, user?.id ?? null, recipientId, await hmacHex(env.SESSION_SECRET, "access:" + rToken), await hmacHex(env.SESSION_SECRET, "sender:" + sToken),
             claimCode ? await hmacHex(env.SESSION_SECRET, "claim-code:" + claimCode) : null, design, category, delivery, delivery === "search" ? 1 : 0,
-            await encrypt(K, JSON.stringify({ name, birthday, ...soc })), await encrypt(K, title), await encrypt(K, message), await encrypt(K, hint), Date.now(),
+            await encrypt(K, JSON.stringify({ name, birthday, ...soc, ...(song ? { song } : {}) })), await encrypt(K, title), await encrypt(K, message), await encrypt(K, hint), Date.now(),
             await encrypt(K, pwType), await encrypt(K, pwHint), pw.hash, pw.salt),
       ];
       // Searchable gifts: keep only a keyed hash of each normalized social handle, for the exact-match search filter.
@@ -623,7 +662,9 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         if (role !== "recipient") throw new HttpError(403, "Only the person it's for can open it.");
         const K = env.APP_ENCRYPTION_KEY;
         if (gift.status === "sealed") await env.DB.prepare("UPDATE gifts SET status='opened', opened_at=? WHERE id=?").bind(Date.now(), gift.id).run();
-        return json({ title: await decrypt(K, gift.title_enc), message: await decrypt(K, gift.message_enc), hint: await decrypt(K, gift.hint_enc), category: gift.category, design: gift.design });
+        let song: unknown = null;
+        try { song = (JSON.parse(await decrypt(K, gift.meta_enc)) as { song?: unknown }).song ?? null; } catch { /* no song */ }
+        return json({ title: await decrypt(K, gift.title_enc), message: await decrypt(K, gift.message_enc), hint: await decrypt(K, gift.hint_enc), category: gift.category, design: gift.design, song });
       }
 
       if (action === "thread" && method === "GET") {
@@ -791,6 +832,130 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       // Keep at most 200 per user so this can't be used to fill the table.
       await env.DB.prepare("DELETE FROM maybe_dismissed WHERE user_id = ? AND k NOT IN (SELECT k FROM maybe_dismissed WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 200)").bind(u.id, u.id).run();
       return json({ ok: true });
+    }
+
+    // ----- public feed: text posts and notes, hearts, comments -----
+    // Reading is open to everyone (guests can browse). Posting, hearting, commenting and reporting need an account.
+    // Nothing here ever returns a user id: only the public username and nickname of the author.
+    if (p === "/api/feed" && method === "GET") {
+      await rateLimit(env, req, "feed", 90, 60);
+      const before = Number(url.searchParams.get("before")) || Date.now() + 1;
+      const rows = (await env.DB.prepare(
+        `SELECT p.id, p.user_id, p.kind, p.caption, p.body, p.created_at, u.username, u.display_name,
+           (SELECT COUNT(*) FROM post_hearts h WHERE h.post_id = p.id) AS hearts,
+           (SELECT COUNT(*) FROM post_comments c WHERE c.post_id = p.id AND c.hidden = 0) AS comments,
+           (SELECT COUNT(*) FROM post_hearts h2 WHERE h2.post_id = p.id AND h2.user_id = ?) AS hearted
+         FROM posts p JOIN users u ON u.id = p.user_id
+         WHERE p.hidden = 0 AND p.created_at < ? ORDER BY p.created_at DESC LIMIT ?`,
+      ).bind(user?.id ?? "", before, FEED_PAGE + 1).all<{ id: string; user_id: string; kind: string; caption: string; body: string; created_at: number; username: string; display_name: string; hearts: number; comments: number; hearted: number }>()).results;
+      const page = rows.slice(0, FEED_PAGE);
+      return json({
+        items: page.map((r) => ({
+          id: r.id, kind: r.kind, caption: r.caption, body: r.body, time: r.created_at, hearts: r.hearts, comments: r.comments,
+          hearted: !!r.hearted, mine: !!user && r.user_id === user.id, author: { username: r.username, nickname: r.display_name },
+        })),
+        next: rows.length > FEED_PAGE ? page[page.length - 1].created_at : null,
+      });
+    }
+    if (p === "/api/posts" && method === "POST") {
+      const u = need();
+      await rateLimit(env, req, "post", 30, 3600);
+      const b = await readJson(req);
+      const kind = typeof b.kind === "string" && POST_KINDS.includes(b.kind) ? b.kind : "text";
+      const body = str(b.body, MAX_POST, "Post", true);
+      const caption = str(b.caption, MAX_CAPTION, "Caption");
+      if (Array.from(body).length < 2) throw bad("Write a little more.");
+      const why = checkPostText(body) || (caption ? checkPostText(caption) : null);
+      if (why) throw bad(why);
+      const dup = await env.DB.prepare("SELECT 1 FROM posts WHERE user_id = ? AND body = ? AND created_at > ?").bind(u.id, body, Date.now() - 600_000).first();
+      if (dup) throw bad("You already posted that.");
+      // At most 10 posts an hour per person. Only posts that were saved count, so a rejected try doesn't use one up.
+      const recent = (await env.DB.prepare("SELECT COUNT(*) AS n FROM posts WHERE user_id = ? AND created_at > ?").bind(u.id, Date.now() - 3_600_000).first<{ n: number }>())?.n ?? 0;
+      if (recent >= 10) throw new HttpError(429, "You're posting too fast. Try again in a little while.");
+      const id = randomToken("p", 12);
+      await env.DB.prepare("INSERT INTO posts(id,user_id,kind,caption,body,created_at) VALUES(?,?,?,?,?,?)").bind(id, u.id, kind, caption, body, Date.now()).run();
+      return json({ id }, 201);
+    }
+    if ((m = p.match(/^\/api\/posts\/(p_[A-Za-z0-9_-]{6,40})(?:\/(heart|comments|report))?(?:\/(c_[A-Za-z0-9_-]{6,40}))?$/))) {
+      const [, postId, sub, commentId] = m;
+      const post = await env.DB.prepare("SELECT id, user_id, hidden FROM posts WHERE id = ?").bind(postId).first<{ id: string; user_id: string; hidden: number }>();
+      if (!post || (post.hidden && !(user && post.user_id === user.id))) throw new HttpError(404, "That post isn't available.");
+
+      if (!sub && method === "DELETE") {
+        const u = need();
+        if (post.user_id !== u.id) throw new HttpError(403, "You can only delete your own posts.");
+        await env.DB.batch([
+          env.DB.prepare("DELETE FROM post_hearts WHERE post_id = ?").bind(postId),
+          env.DB.prepare("DELETE FROM post_comments WHERE post_id = ?").bind(postId),
+          env.DB.prepare("DELETE FROM post_reports WHERE post_id = ?").bind(postId),
+          env.DB.prepare("DELETE FROM posts WHERE id = ?").bind(postId),
+        ]);
+        return json({ ok: true });
+      }
+      if (sub === "heart" && !commentId && method === "POST") {
+        const u = need();
+        await rateLimit(env, req, "heart", 120, 60);
+        const had = await env.DB.prepare("SELECT 1 FROM post_hearts WHERE post_id = ? AND user_id = ?").bind(postId, u.id).first();
+        await env.DB.prepare(had ? "DELETE FROM post_hearts WHERE post_id = ? AND user_id = ?" : "INSERT OR IGNORE INTO post_hearts(post_id,user_id) VALUES(?,?)").bind(postId, u.id).run();
+        const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM post_hearts WHERE post_id = ?").bind(postId).first<{ n: number }>())?.n ?? 0;
+        return json({ hearted: !had, hearts: n });
+      }
+      if (sub === "comments" && !commentId && method === "GET") {
+        await rateLimit(env, req, "feed", 90, 60);
+        const rows = (await env.DB.prepare(
+          "SELECT c.id, c.user_id, c.body, c.created_at, u.username, u.display_name FROM post_comments c JOIN users u ON u.id = c.user_id WHERE c.post_id = ? AND c.hidden = 0 ORDER BY c.created_at LIMIT 100",
+        ).bind(postId).all<{ id: string; user_id: string; body: string; created_at: number; username: string; display_name: string }>()).results;
+        return json({
+          items: rows.map((r) => ({
+            id: r.id, body: r.body, time: r.created_at, author: { username: r.username, nickname: r.display_name },
+            mine: !!user && r.user_id === user.id, canDelete: !!user && (r.user_id === user.id || post.user_id === user.id),
+          })),
+        });
+      }
+      if (sub === "comments" && !commentId && method === "POST") {
+        const u = need();
+        await rateLimit(env, req, "comment", 60, 3600);
+        const b = await readJson(req);
+        const text = str(b.text, MAX_COMMENT, "Comment", true);
+        const why = checkPostText(text);
+        if (why) throw bad(why);
+        const mine = (await env.DB.prepare("SELECT COUNT(*) AS n FROM post_comments WHERE user_id = ? AND created_at > ?").bind(u.id, Date.now() - 3_600_000).first<{ n: number }>())?.n ?? 0;
+        if (mine >= 30) throw new HttpError(429, "You're commenting too fast. Try again in a little while.");
+        const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM post_comments WHERE post_id = ?").bind(postId).first<{ n: number }>())?.n ?? 0;
+        if (n >= MAX_COMMENTS_PER_POST) throw new HttpError(409, "Comments are closed on this post.");
+        const id = randomToken("c", 12);
+        await env.DB.prepare("INSERT INTO post_comments(id,post_id,user_id,body,created_at) VALUES(?,?,?,?,?)").bind(id, postId, u.id, text, Date.now()).run();
+        return json({ id }, 201);
+      }
+      if (sub === "comments" && commentId && method === "DELETE") {
+        const u = need();
+        const c = await env.DB.prepare("SELECT user_id FROM post_comments WHERE id = ? AND post_id = ?").bind(commentId, postId).first<{ user_id: string }>();
+        if (!c) throw new HttpError(404, "That comment isn't available.");
+        if (c.user_id !== u.id && post.user_id !== u.id) throw new HttpError(403, "You can't delete that comment.");
+        await env.DB.batch([
+          env.DB.prepare("DELETE FROM post_reports WHERE post_id = ? AND comment_id = ?").bind(postId, commentId),
+          env.DB.prepare("DELETE FROM post_comments WHERE id = ? AND post_id = ?").bind(commentId, postId),
+        ]);
+        return json({ ok: true });
+      }
+      if (sub === "report" && !commentId && method === "POST") {
+        const u = need();
+        await rateKey(env, `report:${u.id}`, 20, 3600, "Too many reports. Try again later.");
+        const b = await readJson(req);
+        const reason = str(b.reason, 60, "Reason", true);
+        if (!REPORT_REASONS.includes(reason)) throw bad("Pick a reason.");
+        const cid = typeof b.commentId === "string" ? b.commentId : "";
+        if (cid) {
+          const c = await env.DB.prepare("SELECT 1 FROM post_comments WHERE id = ? AND post_id = ?").bind(cid, postId).first();
+          if (!c) throw new HttpError(404, "That comment isn't available.");
+        }
+        await env.DB.prepare("INSERT OR IGNORE INTO post_reports(post_id,comment_id,who,reason,created_at) VALUES(?,?,?,?,?)").bind(postId, cid, u.id, reason, Date.now()).run();
+        const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM post_reports WHERE post_id = ? AND comment_id = ?").bind(postId, cid).first<{ n: number }>())?.n ?? 0;
+        if (n >= REPORTS_TO_HIDE) {
+          await env.DB.prepare(cid ? "UPDATE post_comments SET hidden = 1 WHERE id = ?" : "UPDATE posts SET hidden = 1 WHERE id = ?").bind(cid || postId).run();
+        }
+        return json({ ok: true }, 201);
+      }
     }
 
     // ----- moderation (optional): set ADMIN_ACCESS_SECRET to enable -----
