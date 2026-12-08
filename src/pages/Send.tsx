@@ -1,12 +1,13 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { GiftArt, designs, designKind, designName, type DesignId } from "../components/gifts";
+import { GiftArt, designs, designName, type DesignId } from "../components/gifts";
 import LetterWithSong from "../components/Letter";
-import { GiftIcon, GlobeIcon, LinkIcon, LockIcon, MusicIcon, UserTagIcon } from "../components/icons";
+import { GiftIcon, GlobeIcon, LinkIcon, LockIcon, UserTagIcon } from "../components/icons";
+import SongSection, { clipOf, emptySong, type SongFields } from "../components/SongSection";
 import { Button, ButtonLink, Card, SelectField, TextArea, TextField, Toggle } from "../components/ui";
 import { categories } from "../lib/sample";
 import { api } from "../lib/api";
 import { clearDraft, loadDraft, saveDraft } from "../lib/draft";
-import { fmtTime, MAX_SONG_SECONDS, parseTime, songError, spotifyId, tokenize, validSocialUrl } from "../lib/validate";
+import { songError, tokenize, validSocialUrl } from "../lib/validate";
 
 type Delivery = "link" | "user" | "search";
 type Form = {
@@ -15,13 +16,12 @@ type Form = {
   title: string; category: string; hint: string; message: string;
   design: DesignId; delivery: Delivery; username: string; agree: boolean;
   pwType: string; pwHint: string; pwAnswer: string; // optional card password
-  songUrl: string; songStart: string; songEnd: string; songTitle: string; // optional song (cards only)
-};
+} & SongFields; // optional song, for every gift and card design
 const empty: Form = {
   name: "", birthday: "", facebook: "", instagram: "", tiktok: "", hobbies: "", description: "",
   title: "", category: categories[0], hint: "", message: "", design: "pink-box", delivery: "link", username: "", agree: false,
   pwType: "", pwHint: "", pwAnswer: "",
-  songUrl: "", songStart: "0:00", songEnd: "0:30", songTitle: "",
+  ...emptySong,
 };
 const stepNames = ["Recipient", "Details", "Gift", "Message", "Send"];
 const MAX_MSG = 1500;
@@ -35,7 +35,7 @@ function validate(step: number, f: Form, usePw: boolean): Record<string, string>
     if (!validSocialUrl(f.tiktok, "tiktok")) e.tiktok = "Use an https://tiktok.com link.";
   }
   if (step === 3) {
-    const se = designKind(f.design) === "envelope" ? songError(f.songUrl, f.songStart, f.songEnd) : "";
+    const se = songError(f.songUrl, f.songStart, f.songEnd);
     if (se) e.song = se;
     if (!f.message.trim()) e.message = "Write your message.";
     if (f.message.length > MAX_MSG) e.message = `Keep it under ${MAX_MSG} characters.`;
@@ -54,24 +54,6 @@ function validate(step: number, f: Form, usePw: boolean): Record<string, string>
   return e;
 }
 
-const clipSecs = (f: Form) => { const a = parseTime(f.songStart), b = parseTime(f.songEnd); return Number.isNaN(a) || Number.isNaN(b) ? 0 : b - a; };
-
-function TimeField({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
-  const secs = parseTime(value);
-  const bump = (d: number) => onChange(fmtTime(Math.max(0, (Number.isNaN(secs) ? 0 : secs) + d)));
-  return (
-    <div>
-      <p className="text-sm font-semibold">{label}</p>
-      <div className="mt-1 flex items-center gap-1">
-        <button type="button" onClick={() => bump(-5)} aria-label={`${label} 5 seconds earlier`} className="press grid h-11 w-11 shrink-0 place-items-center rounded-full border-2 border-blush-100 bg-white text-lg font-bold text-blush-700">−</button>
-        <input value={value} onChange={(e) => onChange(e.target.value)} inputMode="numeric" aria-label={label} maxLength={6}
-          className="block min-h-11 w-full min-w-0 rounded-2xl border-2 border-blush-100 bg-white px-2 text-center text-base focus-visible:border-blush-500 focus-visible:outline-none" />
-        <button type="button" onClick={() => bump(5)} aria-label={`${label} 5 seconds later`} className="press grid h-11 w-11 shrink-0 place-items-center rounded-full border-2 border-blush-100 bg-white text-lg font-bold text-blush-700">+</button>
-      </div>
-    </div>
-  );
-}
-
 const wideQuery = "(min-width: 768px)";
 const useWide = () => useSyncExternalStore((cb) => { const m = window.matchMedia(wideQuery); m.addEventListener("change", cb); return () => m.removeEventListener("change", cb); }, () => window.matchMedia(wideQuery).matches, () => false);
 
@@ -82,7 +64,7 @@ export default function Send() {
   const [step, setStep] = useState(() => (saved && saved.step >= 0 && saved.step <= 4 ? saved.step : 0));
   const [f, setF] = useState<Form>(() => ({ ...empty, ...(saved?.f ?? {}), pwAnswer: "", agree: false, delivery: (["link", "user", "search"] as Delivery[]).includes(saved?.f?.delivery as Delivery) ? (saved?.f?.delivery as Delivery) : "link" }));
   const [errs, setErrs] = useState<Record<string, string>>({});
-  const [done, setDone] = useState<null | { recipientPath: string | null; senderPath: string; claimCode: string | null }>(null);
+  const [done, setDone] = useState<null | { recipientPath: string | null; senderPath: string }>(null);
   const [busy, setBusy] = useState(false);
   const [sendErr, setSendErr] = useState("");
   const [usePw, setUsePw] = useState(() => !!saved?.usePw);
@@ -95,18 +77,7 @@ export default function Send() {
   const startOver = () => { clearDraft(); setF(empty); setUsePw(false); setStep(0); setErrs({}); setRestored(false); };
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((p) => ({ ...p, [k]: v }));
   const wide = useWide();
-  const sid = designKind(f.design) === "envelope" ? spotifyId(f.songUrl) : "";
-  // Spotify's public oEmbed gives the song's name, so the letter can show it.
-  useEffect(() => {
-    if (!sid) return;
-    let off = false;
-    fetch(`https://open.spotify.com/oembed?url=${encodeURIComponent("https://open.spotify.com/track/" + sid)}`)
-      .then((x) => x.json())
-      .then((j: { title?: unknown }) => { if (!off && typeof j.title === "string") setF((p) => ({ ...p, songTitle: (j.title as string).slice(0, 80) })); })
-      .catch(() => undefined);
-    return () => { off = true; };
-  }, [sid]);
-  const clip = sid && !songError(f.songUrl, f.songStart, f.songEnd) ? { id: sid, start: parseTime(f.songStart), end: parseTime(f.songEnd), title: f.songTitle } : null;
+  const clip = clipOf(f);
   const letter = <LetterWithSong preview data={{ title: f.title, message: f.message, hint: f.hint, category: f.category }} song={clip} />;
 
   const next = async () => {
@@ -117,8 +88,7 @@ export default function Send() {
     setBusy(true); setSendErr("");
     try {
       const { pwType, pwHint, pwAnswer, songUrl: _u, songStart: _s, songEnd: _e, songTitle: _t, ...rest } = f;
-      const sid = designKind(f.design) === "envelope" ? spotifyId(f.songUrl) : "";
-      const song = sid ? { id: sid, start: parseTime(f.songStart), end: parseTime(f.songEnd), title: f.songTitle } : undefined;
+      const song = clip ?? undefined;
       setDone(await api("/api/gifts", { method: "POST", body: { ...rest, ...(usePw ? { pwType, pwHint, pwAnswer } : {}), ...(song ? { song } : {}) } }));
       clearDraft();
     } catch (x) { setSendErr(x instanceof Error ? x.message : "Something went wrong."); }
@@ -132,7 +102,6 @@ export default function Send() {
     const rows: { label: string; value: string; note: string }[] = [];
     if (done.recipientPath) rows.push({ label: "Link for the recipient", value: full(done.recipientPath), note: "Share this." });
     rows.push({ label: "Your link (replies)", value: full(done.senderPath), note: "Save it. We can't recover it." });
-    if (done.claimCode) rows.push({ label: "Claim code", value: done.claimCode, note: "Tell them this code." });
     return (
       <div className="mx-auto max-w-lg px-4 py-12 text-center">
         <Card>
@@ -214,26 +183,14 @@ export default function Send() {
               <TextArea label="Message" value={f.message} onChange={(e) => set("message", e.target.value)} error={errs.message} maxLength={MAX_MSG + 200}
                 hint={`${f.message.length}/${MAX_MSG} characters`} placeholder="Write from the heart…" />
               <TextField label="Clue" optional value={f.hint} onChange={(e) => set("hint", e.target.value)} maxLength={120} placeholder="e.g. We sit near each other in class" />
-              {designKind(f.design) === "envelope" && (
-                <div className="space-y-3 rounded-2xl border-2 border-blush-100 p-3">
-                  <p className="flex items-center gap-2 text-sm font-semibold"><MusicIcon className="h-5 w-5 text-blush-500" />Song <span className="font-normal text-ink/60">(optional)</span></p>
-                  <TextField label="Spotify link" value={f.songUrl} onChange={(e) => set("songUrl", e.target.value)} inputMode="url" autoCapitalize="none" autoComplete="off" spellCheck={false} placeholder="https://open.spotify.com/track/…" error={errs.song} />
-                  {spotifyId(f.songUrl) && (
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <TimeField label="Start" value={f.songStart} onChange={(v) => { set("songStart", v); const a = parseTime(v), b = parseTime(f.songEnd); if (!Number.isNaN(a) && (Number.isNaN(b) || b <= a || b - a > MAX_SONG_SECONDS)) set("songEnd", fmtTime(a + 30)); }} />
-                      <TimeField label="End" value={f.songEnd} onChange={(v) => set("songEnd", v)} />
-                      <p className="-mt-1 text-xs text-ink/60 sm:col-span-2">{clipSecs(f) > 0 ? `${clipSecs(f)}s` : ""} · max 1 min</p>
-                    </div>
-                  )}
-                </div>
-              )}
+              <SongSection value={f} onChange={(patch) => setF((p) => ({ ...p, ...patch }))} error={errs.song} />
               <div className="rounded-2xl border-2 border-blush-100 p-3">
                 <Toggle label="Password" checked={usePw} onChange={setUsePw} />
                 {usePw && (
                   <div className="mt-3 space-y-3">
                     <TextField label="Type" value={f.pwType} onChange={(e) => set("pwType", e.target.value)} error={errs.pwType} maxLength={40} placeholder='e.g. "Your birthday!" or "Hobbies"' />
                     <TextField label="Hint" value={f.pwHint} onChange={(e) => set("pwHint", e.target.value)} error={errs.pwHint} maxLength={120} placeholder="e.g. You always do this every morning" />
-                    <TextField label="Answer" value={f.pwAnswer} onChange={(e) => set("pwAnswer", e.target.value)} error={errs.pwAnswer} maxLength={80} autoComplete="off" hint="Not case sensitive" />
+                    <TextField label="Answer" name="gift_secret_answer" value={f.pwAnswer} onChange={(e) => set("pwAnswer", e.target.value)} error={errs.pwAnswer} maxLength={80} autoComplete="new-password" hint="Not case sensitive" />
                   </div>
                 )}
               </div>

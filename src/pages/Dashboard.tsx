@@ -1,11 +1,11 @@
 import { useState, type ReactNode } from "react";
-import ClaimModal from "../components/Claim";
+import PasswordModal from "../components/PasswordModal";
 import Gate from "../components/Gate";
 import { GiftArt, type DesignId } from "../components/gifts";
 import { CloseIcon, LockIcon } from "../components/icons";
 import { Button, ButtonLink, Card, TextField } from "../components/ui";
 import { ago, api, useLoad, useSession } from "../lib/api";
-import { Link, usePath } from "../lib/router";
+import { Link, navigate, usePath } from "../lib/router";
 
 const tabs = [
   { to: "/inbox", label: "My Inbox" },
@@ -51,12 +51,12 @@ function Status({ loading, error }: { loading: boolean; error: string }) {
   return null;
 }
 
-type MaybeItem = { key: string; design: DesignId };
+type MaybeItem = { key: string; design: DesignId; locked: boolean; ref: string };
 /** Searchable gifts whose recipient name matches this account's display name. Design only: no sender, name or message. */
 function MaybeForYou() {
   const r = useLoad<{ items: MaybeItem[] }>("/api/maybe");
   const [gone, setGone] = useState<string[]>([]);
-  const [claim, setClaim] = useState(false);
+  const [pw, setPw] = useState<string | null>(null);
   const items = (r.data?.items ?? []).filter((i) => !gone.includes(i.key));
   if (items.length === 0) return null;
   const dismiss = (key: string) => {
@@ -72,14 +72,14 @@ function MaybeForYou() {
             <GiftArt design={i.design} className="h-14 w-14 shrink-0" />
             <div className="min-w-0 flex-1">
               <p className="font-semibold">A card might be for you</p>
-              <p className="text-xs text-ink/60">Opening it needs the claim code from the sender.</p>
+              <p className="text-xs text-ink/60">{i.locked ? "It has a password." : "Tap Open to see it."}</p>
             </div>
-            <Button className="min-h-10 px-4 py-1.5" onClick={() => setClaim(true)}>Open</Button>
+            <Button className="min-h-10 px-4 py-1.5" onClick={() => (i.locked ? setPw(i.ref) : navigate(`/gift/${i.ref}`))}>Open</Button>
             <button type="button" aria-label="Dismiss this card" onClick={() => dismiss(i.key)} className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-ink/60 hover:bg-blush-100"><CloseIcon className="h-5 w-5" /></button>
           </li>
         ))}
       </ul>
-      {claim && <ClaimModal onClose={() => setClaim(false)} />}
+      {pw && <PasswordModal giftRef={pw} onClose={() => setPw(null)} />}
     </section>
   );
 }
@@ -147,7 +147,7 @@ export function Sent() {
           </Card>
         </Link>
       ))}
-      <ButtonLink to="/send">Send another secret</ButtonLink>
+      <ButtonLink to="/send?m=gift">Send another secret</ButtonLink>
     </Shell>
   );
 }

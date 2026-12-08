@@ -3,14 +3,15 @@ import { api, ApiError, ago, useSession } from "../lib/api";
 import { navigate } from "../lib/router";
 import { postTextError } from "../lib/validate";
 import Avatar from "./Avatar";
-import { CommentIcon, FlagIcon, HeartOutlineIcon, NoteIcon, TextIcon, TrashIcon } from "./icons";
+import { shareOrCopy } from "../lib/share";
+import { CommentIcon, FlagIcon, HeartOutlineIcon, ShareIcon, TrashIcon } from "./icons";
 import { Button, HeartIcon, Modal } from "./ui";
 
 type Author = { username: string; nickname: string };
 type Post = { id: string; kind: "text" | "note"; caption: string; body: string; time: number; hearts: number; comments: number; hearted: boolean; mine: boolean; author: Author };
 type Comment = { id: string; body: string; time: number; author: Author; mine: boolean; canDelete: boolean };
-const REASONS = ["Harassment or threats", "Doxxing or blackmail", "Impersonation", "Sexual content or minors", "Spam or malicious links", "Other"];
-const msg = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e.message : "Something went wrong.");
+export const REASONS = ["Harassment or threats", "Doxxing or blackmail", "Impersonation", "Sexual content or minors", "Spam or malicious links", "Other"];
+export const msg = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e.message : "Something went wrong.");
 
 function Who({ a, time }: { a: Author; time: number }) {
   return (
@@ -24,74 +25,25 @@ function Who({ a, time }: { a: Author; time: number }) {
   );
 }
 
-function Composer({ onPosted }: { onPosted: () => void }) {
-  const { me, loaded } = useSession();
-  const [kind, setKind] = useState<"text" | "note">("text");
-  const [body, setBody] = useState("");
-  const [caption, setCaption] = useState("");
-  const [err, setErr] = useState("");
-  const [busy, setBusy] = useState(false);
-  if (!loaded) return null;
-  if (!me) {
-    return (
-      <button type="button" onClick={() => navigate("/login")} className="press flex w-full items-center gap-3 rounded-3xl border border-blush-100 bg-white/85 p-3 text-left shadow-sm">
-        <Avatar seed="guest" className="h-11 w-11" />
-        <span className="flex-1 rounded-full bg-blush-100/60 px-4 py-3 text-sm text-ink/50">Log in to post…</span>
-      </button>
-    );
-  }
-  const post = async () => {
-    const bad = postTextError(body) || postTextError(caption);
-    if (bad) return setErr(bad);
-    setBusy(true); setErr("");
-    try {
-      await api("/api/posts", { method: "POST", body: { kind, body: body.trim(), caption: caption.trim() } });
-      setBody(""); setCaption(""); onPosted();
-    } catch (e) { setErr(msg(e)); }
-    finally { setBusy(false); }
-  };
-  const tab = (k: "text" | "note", label: string, icon: React.ReactNode) => (
-    <button type="button" onClick={() => setKind(k)} aria-pressed={kind === k}
-      className={`press flex min-h-9 items-center gap-1.5 rounded-full px-3 text-sm font-semibold ${kind === k ? "bg-blush-500 text-white" : "text-blush-700 hover:bg-blush-100"}`}>{icon}{label}</button>
-  );
-  return (
-    <div className="rounded-3xl border border-blush-100 bg-white/85 p-3 shadow-sm">
-      <div className="flex items-center gap-3">
-        <Avatar seed={me.username} className="h-11 w-11" />
-        <div className="flex gap-1">{tab("text", "Text", <TextIcon className="h-4 w-4" />)}{tab("note", "Note", <NoteIcon className="h-4 w-4" />)}</div>
-      </div>
-      <textarea value={body} onChange={(e) => setBody(e.target.value)} maxLength={500} rows={kind === "note" ? 4 : 3} aria-label="Post"
-        placeholder={kind === "note" ? "Share a note…" : "What's on your mind?"}
-        className={`mt-3 block w-full resize-none rounded-2xl border-2 border-blush-100 px-4 py-3 text-base placeholder:text-ink/40 focus-visible:border-blush-500 focus-visible:outline-none ${kind === "note" ? "bg-lilac-100/60" : "bg-white"}`} />
-      <input value={caption} onChange={(e) => setCaption(e.target.value)} maxLength={100} aria-label="Caption" placeholder="Caption (optional)"
-        className="mt-2 block min-h-11 w-full rounded-full border-2 border-blush-100 bg-white px-4 text-base placeholder:text-ink/40 focus-visible:border-blush-500 focus-visible:outline-none" />
-      {err && <p role="alert" className="mt-2 text-xs font-medium text-red-700">{err}</p>}
-      <div className="mt-2 flex items-center justify-between">
-        <span className="text-xs text-ink/50">{body.length}/500</span>
-        <Button onClick={post} disabled={busy || body.trim().length < 2}>{busy ? "…" : "Post"}</Button>
-      </div>
-    </div>
-  );
-}
-
-function Comments({ post, onCount }: { post: Post; onCount: (n: number) => void }) {
+/** Comment list + box for anything with /comments under `base` (a feed post, or a story). */
+export function Comments({ base, onCount }: { base: string; onCount: (n: number) => void }) {
   const { me } = useSession();
   const [items, setItems] = useState<Comment[] | null>(null);
   const [text, setText] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const load = useCallback(async () => {
-    try { const r = await api<{ items: Comment[] }>(`/api/posts/${post.id}/comments`); setItems(r.items); onCount(r.items.length); } catch (e) { setErr(msg(e)); setItems([]); }
-  }, [post.id, onCount]);
+    try { const r = await api<{ items: Comment[] }>(`${base}/comments`); setItems(r.items); onCount(r.items.length); } catch (e) { setErr(msg(e)); setItems([]); }
+  }, [base, onCount]);
   useEffect(() => { void load(); }, [load]);
   const send = async () => {
     const bad = postTextError(text);
     if (bad) return setErr(bad);
     setBusy(true); setErr("");
-    try { await api(`/api/posts/${post.id}/comments`, { method: "POST", body: { text: text.trim() } }); setText(""); await load(); }
+    try { await api(`${base}/comments`, { method: "POST", body: { text: text.trim() } }); setText(""); await load(); }
     catch (e) { setErr(msg(e)); } finally { setBusy(false); }
   };
-  const del = async (id: string) => { try { await api(`/api/posts/${post.id}/comments/${id}`, { method: "DELETE" }); await load(); } catch (e) { setErr(msg(e)); } };
+  const del = async (id: string) => { try { await api(`${base}/comments/${id}`, { method: "DELETE" }); await load(); } catch (e) { setErr(msg(e)); } };
   return (
     <div className="a-slide mt-3 space-y-3 border-t border-blush-100 pt-3">
       {items === null && <p className="text-xs text-ink/50">…</p>}
@@ -107,7 +59,7 @@ function Comments({ post, onCount }: { post: Post; onCount: (n: number) => void 
       ))}
       {me ? (
         <div className="flex gap-2">
-          <input value={text} onChange={(e) => setText(e.target.value)} maxLength={200} aria-label="Comment" placeholder="Comment…" onKeyDown={(e) => e.key === "Enter" && text.trim() && !busy && void send()}
+          <input value={text} onChange={(e) => setText(e.target.value)} maxLength={200} aria-label="Comment" name="fld_comment_text" autoComplete="off" placeholder="Comment…" onKeyDown={(e) => e.key === "Enter" && text.trim() && !busy && void send()}
             className="block min-h-11 min-w-0 flex-1 rounded-full border-2 border-blush-100 bg-white px-4 text-base placeholder:text-ink/40 focus-visible:border-blush-500 focus-visible:outline-none" />
           <Button onClick={send} disabled={busy || !text.trim()}>Send</Button>
         </div>
@@ -139,6 +91,11 @@ function PostCard({ p, onDeleted }: { p: Post; onDeleted: (id: string) => void }
     setReport(false);
     try { await api(`/api/posts/${p.id}/report`, { method: "POST", body: { reason } }); toast("Reported. Thanks."); } catch (e) { toast(msg(e)); }
   };
+  // Posts have no page of their own, so sharing sends the text with the site link (or copies both).
+  const share = async () => {
+    const r = await shareOrCopy({ title: "Psst!", text: `${p.caption ? p.caption + ": " : ""}${p.body}`.slice(0, 200), url: window.location.origin });
+    if (r === "copied") toast("Copied."); else if (r === "failed") toast("Couldn't share.");
+  };
   const act = "press flex min-h-11 items-center gap-1.5 rounded-full px-3 text-sm font-semibold hover:bg-blush-100";
   return (
     <article className="a-rise rounded-3xl border border-blush-100 bg-white/90 p-4 shadow-sm">
@@ -157,9 +114,10 @@ function PostCard({ p, onDeleted }: { p: Post; onDeleted: (id: string) => void }
           <span key={pop} className={pop ? "a-heart-pop" : ""}>{hearted ? <HeartIcon className="h-6 w-6" /> : <HeartOutlineIcon className="h-6 w-6" />}</span>{hearts > 0 && hearts}
         </button>
         <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-label="Comments" className={`${act} text-ink/60`}><CommentIcon className="h-6 w-6" />{count > 0 && count}</button>
+        <button type="button" onClick={share} aria-label="Share" className={`${act} text-ink/60`}><ShareIcon className="h-6 w-6" /></button>
         {note && <span role="status" className="ml-auto text-xs text-ink/60">{note}</span>}
       </div>
-      {open && <Comments post={p} onCount={setCount} />}
+      {open && <Comments base={`/api/posts/${p.id}`} onCount={setCount} />}
       {report && (
         <Modal title="Report" onClose={() => setReport(false)}>
           <div className="flex flex-col gap-2">{REASONS.map((r) => <Button key={r} variant="outline" onClick={() => sendReport(r)}>{r}</Button>)}</div>
@@ -187,11 +145,10 @@ export default function Feed() {
   };
   return (
     <div className="mx-auto max-w-xl space-y-3 px-4 py-4">
-      <Composer onPosted={load} />
       {err && <p role="alert" className="text-center text-sm text-red-700">{err}</p>}
       {items === null && <div className="grid h-40 place-items-center"><HeartIcon className="a-twinkle h-10 w-10 text-blush-300" /></div>}
       {items?.map((p) => <PostCard key={p.id} p={p} onDeleted={(id) => setItems((x) => (x ?? []).filter((i) => i.id !== id))} />)}
-      {items && items.length === 0 && !err && <div className="grid h-48 place-items-center text-blush-300"><HeartIcon className="h-16 w-16" /></div>}
+      {items && items.length === 0 && !err && <div className="grid h-48 place-items-center text-center text-blush-300"><div><HeartIcon className="mx-auto h-16 w-16" /><p className="mt-2 text-sm text-ink/60">Nothing here yet. Post from the + Create tab.</p></div></div>}
       {next !== null && <div className="text-center"><Button variant="outline" onClick={loadMore} disabled={more}>{more ? "…" : "More"}</Button></div>}
     </div>
   );

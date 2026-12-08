@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { GiftArt, type DesignId } from "../components/gifts";
 import LetterWithSong from "../components/Letter";
-import type { SongClip } from "../components/Song";
+import { spotifyApi, type SongClip } from "../components/Song";
 import Unwrap from "../components/Unwrap";
 import { ChatIcon, LockIcon, SmileIcon } from "../components/icons";
 import { Button, Card, HeartIcon, Sparkle, TextField } from "../components/ui";
@@ -41,6 +41,7 @@ export default function Gift({ giftRef }: { giftRef: string }) {
 
   const openIt = async () => {
     setErr(""); setPhase("opening");
+    void spotifyApi().catch(() => undefined); // start loading Spotify's player inside the tap, so the song can start as soon as the gift opens
     try { setContent(await api<Opened>(`${base}/open`, { method: "POST" })); }
     catch (e) {
       setPhase("closed"); setErr(e instanceof ApiError ? e.message : "Couldn't open the gift.");
@@ -75,58 +76,66 @@ export default function Gift({ giftRef }: { giftRef: string }) {
 
   const design = (content?.design ?? meta.data.design) as DesignId;
 
-  if (phase !== "open" || !content)
-    return (
-      <div className="relative mx-auto grid min-h-[70dvh] max-w-md place-items-center overflow-hidden px-4 py-10 text-center">
-        <div>
-          <Sparkle className="mx-auto h-6 w-6 text-amber-300" />
-          <h1 className="mt-2 font-display text-3xl text-blush-700">A secret for you</h1>
-          {phase === "opening" && content ? (
-            <div className="mt-6"><Unwrap design={design} /></div>
-          ) : (
-            <button type="button" disabled={phase === "opening"} onClick={openIt}
-              className="mt-6 rounded-3xl p-2 focus-visible:outline-2 focus-visible:outline-blush-700" aria-label="Open the gift">
-              <GiftArt design={design} className={`h-56 w-56 drop-shadow-2xl ${phase === "opening" ? "a-shake" : "a-float"}`} />
-            </button>
-          )}
-          <p className="mt-4 text-sm text-ink/70">{phase === "opening" ? "…" : "Tap to open"}</p>
-          {phase === "opening" && <Hearts />}
-          {err && <p role="alert" className="mt-4 text-sm font-medium text-red-700">{err}</p>}
-        </div>
-      </div>
-    );
-
+  const showLetter = phase === "open" && !!content;
   return (
-    <div className="relative mx-auto max-w-xl overflow-hidden px-4 py-10">
-      <Hearts />
-      <div className="a-letter"><LetterWithSong data={content} song={content.song} /></div>
-
-      {/* Clean page: just the gift and its message. Replying opens the full site. */}
-      <div className="mt-6 flex justify-center gap-3">
-        <button type="button" onClick={() => navigate(`/chat/${giftRef}`)} aria-label="Reply" className="press grid h-14 w-14 place-items-center rounded-full bg-blush-500 text-white shadow-lg shadow-blush-500/30"><ChatIcon className="h-7 w-7" /></button>
-        <button type="button" onClick={() => setPanel(panel === "guess" ? "" : "guess")} aria-expanded={panel === "guess"} aria-label="Guess who" className="press grid h-14 w-14 place-items-center rounded-full border-2 border-blush-300 bg-white text-2xl font-bold text-blush-700">?</button>
-        <button type="button" onClick={() => setPanel(panel === "react" ? "" : "react")} aria-expanded={panel === "react"} aria-label="React" className="press grid h-14 w-14 place-items-center rounded-full border-2 border-blush-300 bg-white text-blush-700"><SmileIcon className="h-7 w-7" /></button>
-      </div>
-
-      {panel === "guess" && (
-        <Card className="mt-4">
-          <TextField label="Who is it?" value={guess} onChange={(e) => setGuess(e.target.value)} maxLength={60} />
-          <Button className="mt-3" disabled={!guess.trim()} onClick={() => post({ text: guess.trim(), kind: "guess" }, `Your guess "${guess.trim()}" was sent.`)}>Send</Button>
-        </Card>
-      )}
-      {panel === "react" && (
-        <Card className="mt-4">
-          <div className="flex justify-center gap-2">
-            {reactions.map((r) => (
-              <button key={r} type="button" aria-label={`React ${r}`} className="grid h-12 w-12 place-items-center rounded-full text-2xl hover:bg-blush-100 focus-visible:outline-2 focus-visible:outline-blush-700"
-                onClick={() => post({ text: r, kind: "reaction" }, `Reaction ${r} sent.`)}>{r}</button>
-            ))}
+    <>
+      {!showLetter && (
+        <div className="relative mx-auto grid min-h-[70dvh] max-w-md place-items-center overflow-hidden px-4 py-10 text-center">
+          <div>
+            <Sparkle className="mx-auto h-6 w-6 text-amber-300" />
+            <h1 className="mt-2 font-display text-3xl text-blush-700">A secret for you</h1>
+            {phase === "opening" && content ? (
+              <div className="mt-6"><Unwrap design={design} /></div>
+            ) : (
+              <button type="button" disabled={phase === "opening"} onClick={openIt}
+                className="mt-6 rounded-3xl p-2 focus-visible:outline-2 focus-visible:outline-blush-700" aria-label="Open the gift">
+                <GiftArt design={design} className={`h-56 w-56 drop-shadow-2xl ${phase === "opening" ? "a-shake" : "a-float"}`} />
+              </button>
+            )}
+            <p className="mt-4 text-sm text-ink/70">{phase === "opening" ? "…" : "Tap to open"}</p>
+            {phase === "opening" && <Hearts />}
+            {err && <p role="alert" className="mt-4 text-sm font-medium text-red-700">{err}</p>}
           </div>
-        </Card>
+        </div>
       )}
-      {err && <p role="alert" className="mt-4 text-center text-sm font-medium text-red-700">{err}</p>}
-      {msg && <p role="status" className="mt-4 text-center text-sm text-blush-700">{msg}</p>}
+
+      {/* The letter (and its song player) is created as soon as the gift's content arrives, while the unwrap animation is still
+          playing, but kept out of sight until it ends. It is the same element before and after, so the song that started playing
+          from the opening tap keeps playing. */}
+      {content && (
+        <div inert={!showLetter} aria-hidden={!showLetter}
+          className={showLetter ? "relative mx-auto max-w-xl overflow-hidden px-4 py-10" : "pointer-events-none fixed -left-[9999px] top-0 w-[360px] opacity-0"}>
+          {showLetter && <Hearts />}
+          <div className={showLetter ? "a-letter" : ""}><LetterWithSong data={content} song={content.song} autoPlay /></div>
+
+          {/* Clean page: just the gift and its message. Replying opens the full site. */}
+          <div className="mt-6 flex justify-center gap-3">
+            <button type="button" onClick={() => navigate(`/chat/${giftRef}`)} aria-label="Reply" className="press grid h-14 w-14 place-items-center rounded-full bg-blush-500 text-white shadow-lg shadow-blush-500/30"><ChatIcon className="h-7 w-7" /></button>
+            <button type="button" onClick={() => setPanel(panel === "guess" ? "" : "guess")} aria-expanded={panel === "guess"} aria-label="Guess who" className="press grid h-14 w-14 place-items-center rounded-full border-2 border-blush-300 bg-white text-2xl font-bold text-blush-700">?</button>
+            <button type="button" onClick={() => setPanel(panel === "react" ? "" : "react")} aria-expanded={panel === "react"} aria-label="React" className="press grid h-14 w-14 place-items-center rounded-full border-2 border-blush-300 bg-white text-blush-700"><SmileIcon className="h-7 w-7" /></button>
           </div>
+
+          {panel === "guess" && (
+            <Card className="mt-4">
+              <TextField label="Who is it?" value={guess} onChange={(e) => setGuess(e.target.value)} maxLength={60} />
+              <Button className="mt-3" disabled={!guess.trim()} onClick={() => post({ text: guess.trim(), kind: "guess" }, `Your guess "${guess.trim()}" was sent.`)}>Send</Button>
+            </Card>
+          )}
+          {panel === "react" && (
+            <Card className="mt-4">
+              <div className="flex justify-center gap-2">
+                {reactions.map((r) => (
+                  <button key={r} type="button" aria-label={`React ${r}`} className="grid h-12 w-12 place-items-center rounded-full text-2xl hover:bg-blush-100 focus-visible:outline-2 focus-visible:outline-blush-700"
+                    onClick={() => post({ text: r, kind: "reaction" }, `Reaction ${r} sent.`)}>{r}</button>
+                ))}
+              </div>
+            </Card>
+          )}
+          {err && <p role="alert" className="mt-4 text-center text-sm font-medium text-red-700">{err}</p>}
+          {msg && <p role="status" className="mt-4 text-center text-sm text-blush-700">{msg}</p>}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -146,14 +155,14 @@ function PasswordScreen({ base, design, password, attemptsLeft, onUnlocked, onLo
       if (r.ok) { onUnlocked(); return; }
       if (r.locked) { onLocked(); return; }
       setLeft(r.attemptsLeft); setAnswer("");
-      setErr(`Not it. ${r.attemptsLeft} left.`);
+      setErr(`Wrong password. ${r.attemptsLeft} ${r.attemptsLeft === 1 ? "try" : "tries"} left.`);
     } catch (x) { setErr(x instanceof ApiError ? x.message : "Couldn't check that. Try again."); }
     finally { setBusy(false); }
   };
   return (
     <div className="mx-auto max-w-md px-4 py-10 text-center">
       <GiftArt design={design} className="a-float mx-auto h-36 w-36" />
-      <h1 className="mt-3 inline-flex items-center gap-2 font-display text-3xl text-blush-700"><LockIcon className="h-7 w-7" /> Password</h1>
+      <h1 className="mt-3 inline-flex items-center gap-2 font-display text-3xl text-blush-700"><LockIcon className="h-7 w-7" /> Enter password</h1>
       <Card className="mt-5 space-y-4 text-left">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wide text-ink/60">Type</p>
@@ -164,7 +173,7 @@ function PasswordScreen({ base, design, password, attemptsLeft, onUnlocked, onLo
           <p className="rounded-2xl bg-lilac-100 px-4 py-2 text-sm">{password.hint}</p>
         </div>
         <form onSubmit={submit} className="space-y-3" noValidate>
-          <TextField label="Answer" value={answer} onChange={(e) => setAnswer(e.target.value)} error={err} autoComplete="off" maxLength={80} />
+          <TextField label="Answer" name="gift_unlock_answer" value={answer} onChange={(e) => setAnswer(e.target.value)} error={err} autoComplete="new-password" maxLength={80} />
           <Button type="submit" disabled={busy || !answer.trim()} className="w-full">{busy ? "…" : "Open"}</Button>
         </form>
         <p className="text-center text-xs text-ink/60">{left} {left === 1 ? "try" : "tries"} left</p>

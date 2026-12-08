@@ -29,11 +29,11 @@ export function LetterPaper({ data, preview = false, className = "" }: { data: L
 }
 
 /** Letter with the song under it (portrait). On a wide, landscape screen the song moves to the side, bottom-aligned like the card art. */
-export default function LetterWithSong({ data, song, preview = false, children }: { data: LetterData; song?: SongClip | null; preview?: boolean; children?: ReactNode }) {
+export default function LetterWithSong({ data, song, preview = false, autoPlay = false, children }: { data: LetterData; song?: SongClip | null; preview?: boolean; autoPlay?: boolean; children?: ReactNode }) {
   return (
     <div className="mx-auto flex w-full max-w-md flex-col items-center gap-4 landscape:md:max-w-3xl landscape:md:flex-row landscape:md:items-end">
       <LetterPaper data={data} preview={preview} className="landscape:md:max-w-sm" />
-      {(song || children) && <div className="w-full max-w-sm landscape:md:flex-1">{song && <SongBar key={`${song.id}-${song.start}-${song.end}`} song={song} />}{children}</div>}
+      {(song || children) && <div className="w-full max-w-sm landscape:md:flex-1">{song && <SongBar key={`${song.id}-${song.start}-${song.end}`} song={song} autoPlay={autoPlay} />}{children}</div>}
     </div>
   );
 }

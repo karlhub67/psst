@@ -5,7 +5,7 @@ import { ChatIcon, GiftIcon, HomeIcon, InboxIcon, UserIcon } from "./icons";
 const items: { to: string; label: string; icon: ReactNode; also?: string[] }[] = [
   { to: "/", label: "Home", icon: <HomeIcon /> },
   { to: "/profile", label: "Profile", icon: <UserIcon /> },
-  { to: "/send", label: "Send a secret", icon: <GiftIcon /> },
+  { to: "/send", label: "Create", icon: <GiftIcon />, also: ["/create"] },
   { to: "/inbox", label: "Inbox", icon: <InboxIcon />, also: ["/sent", "/archive"] },
   { to: "/messages", label: "Messages", icon: <ChatIcon />, also: ["/chats", "/chat"] },
 ];

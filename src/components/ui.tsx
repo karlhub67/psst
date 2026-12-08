@@ -49,11 +49,21 @@ function FieldShell({ id, label, optional, hint, error, wrapperClass = "", child
 const describe = (id: string, hint?: string, error?: string) =>
   [hint ? id + "-h" : "", error ? id + "-e" : ""].filter(Boolean).join(" ") || undefined;
 
+/**
+ * Props that keep the browser's autofill / password-manager bar (key, card and pin icons above the keyboard) away.
+ * The field gets an autocomplete of "off" and a neutral generated name (never "name", "email", "address", "user"...), which is
+ * what the browser's guesser looks at. Pass your own autoComplete/name to override (a real login form, or a gift password).
+ * The phone's own keyboard toolbar (Gboard grid, GIF, mic) is not something a website can change.
+ */
+export function noAutofill(id: string): Record<string, unknown> {
+  return { autoComplete: "off", name: "fld" + id.replace(/[^a-z0-9]/gi, ""), "data-lpignore": "true", "data-1p-ignore": true, "data-form-type": "other" };
+}
+
 export function TextField({ label, optional, hint, error, wrapperClass, ...p }: FieldProps & InputHTMLAttributes<HTMLInputElement>) {
   const id = useId();
   return (
     <FieldShell {...{ id, label, optional, hint, error, wrapperClass }}>
-      <input id={id} className={inputCls} aria-invalid={!!error} aria-describedby={describe(id, hint, error)} {...p} />
+      <input id={id} className={inputCls} aria-invalid={!!error} aria-describedby={describe(id, hint, error)} autoCorrect="off" spellCheck={false} {...noAutofill(id)} {...p} />
     </FieldShell>
   );
 }
@@ -62,7 +72,7 @@ export function TextArea({ label, optional, hint, error, wrapperClass, ...p }: F
   const id = useId();
   return (
     <FieldShell {...{ id, label, optional, hint, error, wrapperClass }}>
-      <textarea id={id} className={inputCls + " min-h-32"} aria-invalid={!!error} aria-describedby={describe(id, hint, error)} {...p} />
+      <textarea id={id} className={inputCls + " min-h-32"} aria-invalid={!!error} aria-describedby={describe(id, hint, error)} {...noAutofill(id)} {...p} />
     </FieldShell>
   );
 }

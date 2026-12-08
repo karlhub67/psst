@@ -107,7 +107,7 @@ export default function Chat({ giftRef }: { giftRef: string }) {
 
       <form onSubmit={send} className="flex items-center gap-2 rounded-full bg-white p-1.5 shadow">
         <label htmlFor="chat-input" className="sr-only">Type a message</label>
-        <input id="chat-input" value={text} onChange={(e) => setText(e.target.value)} disabled={closed} maxLength={1000} autoComplete="off"
+        <input id="chat-input" name="fld_chat_msg" value={text} onChange={(e) => setText(e.target.value)} disabled={closed} maxLength={1000} autoComplete="off"
           placeholder={closed ? (t.data.closed || localClosed ? "This conversation is closed" : "Open the gift first") : "Type a message…"}
           className="min-h-11 min-w-0 flex-1 bg-transparent px-4 text-base focus-visible:outline-none disabled:opacity-60" />
         <button type="submit" aria-label="Send" disabled={closed || !text.trim()}

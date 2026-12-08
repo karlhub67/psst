@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from "react";
+import { clipProgress, clipStep, msUntilEnd, needSeekOnPlay } from "../lib/clip";
 import { fmtTime } from "../lib/validate";
 import { MusicIcon, PauseIcon, PlayIcon } from "./icons";
 
 export type SongClip = { id: string; start: number; end: number; title: string };
 
-type Controller = { play(): void; pause(): void; seek(s: number): void; destroy(): void; addListener(ev: string, cb: (e: { data: { position: number; isPaused: boolean; duration: number } }) => void): void };
-type Api = { createController(el: HTMLElement, opts: { uri: string; width: number | string; height: number | string }, cb: (c: Controller) => void): void };
+type PlaybackData = { position: number; isPaused: boolean; duration: number };
+type Controller = { play(): void; pause(): void; seek(s: number): void; destroy(): void; addListener(ev: string, cb: (e: { data: PlaybackData }) => void): void };
+type Api = { createController(el: HTMLElement, opts: { uri: string; width: number | string; height: number | string; startAt?: number }, cb: (c: Controller) => void): void };
 
 let apiReady: Promise<Api> | null = null;
-function spotifyApi(): Promise<Api> {
+/** Loads Spotify's iFrame API once. Call it early (like inside the tap that opens a gift) so the player is ready sooner. */
+export function spotifyApi(): Promise<Api> {
   if (!apiReady) {
     apiReady = new Promise((resolve, reject) => {
       (window as unknown as { onSpotifyIframeApiReady: (a: Api) => void }).onSpotifyIframeApiReady = resolve;
@@ -22,53 +25,98 @@ function spotifyApi(): Promise<Api> {
   return apiReady;
 }
 
-/** Plays only the chosen part of a song. The hidden Spotify player starts at `start` and is paused at `end`. */
-function useClip(song: SongClip) {
+/**
+ * Plays only the chosen part of a song (seconds `start` to `end`), with a hidden Spotify player.
+ *  - startAt is given when the player is created, and every Play checks the position: if it isn't at the start, seek(start).
+ *    (The embed remembers where it stopped, so a second Play used to carry on from the end. See lib/clip.ts.)
+ *  - It stops at `end` from the position updates, with a timer as a backup.
+ *  - autoPlay: tries to start by itself as soon as the player is ready. If the browser blocks that, `blocked` turns on and the
+ *    card shows a "Tap to play song" button.
+ */
+function useClip(song: SongClip, autoPlay: boolean) {
   const host = useRef<HTMLDivElement>(null);
   const ctl = useRef<Controller | null>(null);
-  const seeked = useRef(false);
+  const needSeek = useRef(true);
+  const lastSeek = useRef(0);
+  const lastPos = useRef<number | null>(null);
+  const started = useRef(false);
+  const endTimer = useRef(0);
   const [playing, setPlaying] = useState(false);
   const [pos, setPos] = useState(song.start);
   const [ready, setReady] = useState(false);
+  const [blocked, setBlocked] = useState(false);
+  const [preview, setPreview] = useState(false);
   useEffect(() => {
     let off = false;
+    const clip = { start: song.start, end: song.end };
     const el = document.createElement("div");
     host.current?.appendChild(el);
+    needSeek.current = true; started.current = false; lastPos.current = null;
+    const stop = (c: Controller) => {
+      window.clearTimeout(endTimer.current);
+      try { c.pause(); } catch { /* player is gone */ }
+      lastPos.current = null; needSeek.current = true; // next Play starts from the start
+      setPos(song.start); setPlaying(false);
+    };
+    const tryPlay = (c: Controller) => { needSeek.current = needSeekOnPlay(clip, lastPos.current); try { c.play(); } catch { setBlocked(true); } };
     spotifyApi().then((api) => {
       if (off) return;
-      api.createController(el, { uri: `spotify:track:${song.id}`, width: 300, height: 80 }, (c) => {
+      api.createController(el, { uri: `spotify:track:${song.id}`, width: 300, height: 80, startAt: song.start }, (c) => {
         if (off) { c.destroy(); return; }
         ctl.current = c; setReady(true);
         c.addListener("playback_update", (e) => {
-          const p = e.data.position / 1000;
-          if (!e.data.isPaused && !seeked.current && p < song.start - 1) { seeked.current = true; c.seek(song.start); return; }
-          if (!e.data.isPaused && p >= song.start - 1) seeked.current = true;
-          setPlaying(!e.data.isPaused);
-          if (p >= song.start - 1) setPos(Math.min(p, song.end));
-          if (!e.data.isPaused && p >= song.end) { c.pause(); c.seek(song.start); seeked.current = false; setPos(song.start); setPlaying(false); }
+          const ev = { position: e.data.position / 1000, paused: e.data.isPaused, duration: e.data.duration / 1000 };
+          const step = clipStep(clip, { needSeek: needSeek.current }, ev);
+          needSeek.current = step.needSeek;
+          setPreview(step.preview);
+          if (ev.paused) { setPlaying(false); window.clearTimeout(endTimer.current); if (ev.position >= song.start && ev.position < song.end) lastPos.current = ev.position; return; }
+          started.current = true; setBlocked(false);
+          if (step.action === "seek") {
+            if (Date.now() - lastSeek.current > 1200) { lastSeek.current = Date.now(); c.seek(song.start); }
+            return;
+          }
+          if (step.action === "stop") { stop(c); return; }
+          setPlaying(true); lastPos.current = ev.position;
+          setPos(Math.min(Math.max(ev.position, song.start), song.end));
+          // Backup: stop at the end even if the next update comes late.
+          window.clearTimeout(endTimer.current);
+          endTimer.current = window.setTimeout(() => stop(c), msUntilEnd(clip, ev.position) + 150);
         });
+        if (autoPlay) {
+          // The embed's own iframe may still be loading when the controller exists, so try again when it says it is ready.
+          c.addListener("ready", () => { if (!off && !started.current) tryPlay(c); });
+          tryPlay(c);
+          // No playback after a few seconds means the browser refused to autoplay: show the "Tap to play song" button.
+          window.setTimeout(() => { if (!off && !started.current) setBlocked(true); }, 4000);
+        }
       });
-    }).catch(() => undefined);
-    return () => { off = true; try { ctl.current?.destroy(); } catch { /* already gone */ } ctl.current = null; };
-  }, [song.id, song.start, song.end]);
+    }).catch(() => { if (autoPlay) setBlocked(true); });
+    return () => { off = true; window.clearTimeout(endTimer.current); try { ctl.current?.destroy(); } catch { /* already gone */ } ctl.current = null; };
+  }, [song.id, song.start, song.end, autoPlay]);
   const toggle = () => {
     const c = ctl.current;
     if (!c) return;
+    setBlocked(false);
     if (playing) { c.pause(); return; }
-    seeked.current = false;
-    c.play();
+    needSeek.current = needSeekOnPlay({ start: song.start, end: song.end }, lastPos.current);
+    try { c.play(); } catch { setBlocked(true); }
   };
-  return { host, ready, playing, pos, toggle };
+  return { host, ready, playing, pos, toggle, blocked, preview };
 }
 
 const WAVE = "M0 12 Q4 2 8 12 T16 12 T24 12 T32 12 T40 12 T48 12 T56 12 T64 12 T72 12 T80 12 T88 12 T96 12";
 
 /** The song card: a small "Spotify" link on top, then the music ribbon (note icon, wave, play button) and a thin progress line. */
-export default function SongBar({ song, className = "" }: { song: SongClip; className?: string }) {
-  const { host, ready, playing, pos, toggle } = useClip(song);
-  const frac = Math.max(0, Math.min(1, (pos - song.start) / Math.max(1, song.end - song.start)));
+export default function SongBar({ song, className = "", autoPlay = false }: { song: SongClip; className?: string; autoPlay?: boolean }) {
+  const { host, ready, playing, pos, toggle, blocked, preview } = useClip(song, autoPlay);
+  const frac = clipProgress(song, pos);
   return (
     <div className={`w-full ${className}`}>
+      {blocked && !playing && (
+        <button type="button" onClick={toggle} className="press mb-2 flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-blush-500 px-4 text-sm font-bold text-white shadow-md shadow-blush-500/40">
+          <PlayIcon className="h-5 w-5" />Tap to play song
+        </button>
+      )}
       <div className="mb-1.5 flex justify-end">
         <a href={`https://open.spotify.com/track/${song.id}`} target="_blank" rel="noopener noreferrer"
           className="press inline-flex min-h-9 items-center gap-1.5 rounded-full border border-blush-300 bg-white/80 px-3 text-xs font-bold text-blush-700 hover:bg-blush-100">
@@ -92,6 +140,7 @@ export default function SongBar({ song, className = "" }: { song: SongClip; clas
       </div>
       <div className="mx-4 mt-1.5 h-1 overflow-hidden rounded-full bg-blush-100"><div className="h-full rounded-full bg-blush-500 transition-[width] duration-300" style={{ width: `${frac * 100}%` }} /></div>
       <p className="mt-1 text-center text-[11px] text-ink/50">{fmtTime(song.start)} – {fmtTime(song.end)}</p>
+      {preview && <p role="note" className="mt-1 text-center text-[11px] text-ink/60">Spotify is playing a 30-second preview. Log in to Spotify in this browser to hear the chosen part.</p>}
       {/* The player itself stays out of sight; it only makes the sound. */}
       <div ref={host} aria-hidden="true" className="pointer-events-none fixed -left-[400px] top-0 h-20 w-[300px] overflow-hidden opacity-0" />
     </div>

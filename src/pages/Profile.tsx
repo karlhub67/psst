@@ -64,7 +64,7 @@ function View({ me }: { me: Me }) {
         {/* buttons */}
         <div className="mt-5 flex gap-2">
           <Button className="flex-1" onClick={() => setEditing(true)}><PencilIcon className="h-4 w-4" /> Edit profile</Button>
-          <ButtonLink to="/send" variant="outline" className="flex-1">Send a secret</ButtonLink>
+          <ButtonLink to="/send?m=gift" variant="outline" className="flex-1">Send a secret</ButtonLink>
           <Link to="/settings" aria-label="Settings" className="press grid h-11 w-11 shrink-0 place-items-center rounded-full border-2 border-blush-300 bg-white/70 text-blush-700 hover:bg-blush-100"><GearIcon className="h-5 w-5" /></Link>
         </div>
         <p className="mt-3 flex items-center justify-center gap-1.5 text-xs text-ink/60"><LockIcon className="h-3.5 w-3.5" /> Only you can see your profile.</p>

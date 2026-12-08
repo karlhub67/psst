@@ -8,6 +8,7 @@
     "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.worker.json --noEmit && tsc -p tsconfig.node.json --noEmit",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview",
+    "test:clip": "node --experimental-strip-types --no-warnings src/lib/clip.test.ts",
     "deploy": "npm run build && wrangler deploy",
     "cf-typegen": "wrangler types",
     "test": "sh worker/test/run.sh"

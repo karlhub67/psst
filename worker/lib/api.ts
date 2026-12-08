@@ -42,6 +42,10 @@ const MAX_COMMENT = 200;
 const MAX_COMMENTS_PER_POST = 300;
 const REPORTS_TO_HIDE = 3; // different people who must report a post or comment before it is hidden
 const POST_KINDS = ["text", "note"];
+const MAX_STORY_TITLE = 80;
+const MAX_STORY_PAGE = 800;
+const MAX_STORY_PAGES = 30;
+const STORY_PAGE_SIZE = 6;
 
 class HttpError extends Error {
   status: number;
@@ -139,34 +143,55 @@ async function buildTerms(env: Env, groups: { words: string[]; src: "n" | "k" }[
   return out;
 }
 
-type SearchInput = { tokens: string[]; topic: string[]; category: string; design: string; handle: { platform: string; h: string } | null; who: string | null };
-type Hit = { id: string; design: string };
-const SEARCH_MAX_RESULTS = 10;
+type SearchInput = { tokens: string[]; topic: string[]; category: string; design: string; handle: { platform: string; h: string } | null; who: string | null; connected: { nameWords: string[]; handles: { platform: string; h: string }[] } | null };
+type Hit = { id: string; design: string; meta_enc: string; pw_hash: string };
+const SEARCH_PAGE = 10;
+const SEARCH_MAX_PAGES = 5; // 50 results at most per search, so the list can't be used to walk through every public gift
 
-/** Every token must match (AND). prefix=false only accepts whole words. Hidden gifts are excluded in SQL. */
-async function findGifts(env: Env, q: SearchInput, prefix: boolean): Promise<Hit[]> {
+/**
+ * A gift matches when ANY searched word matches a word of the recipient's name (or the sender's keywords), so "Aubrey" finds
+ * "Aubrey Shane Mabait" and "Aubrey Mabait" still finds plain "Aubrey". Gifts matching more of the words come first, then newest.
+ * prefix=false only accepts whole words. Hidden gifts are excluded in SQL. Returns one extra row so the caller knows if there is more.
+ */
+async function findGifts(env: Env, q: SearchInput, prefix: boolean, offset: number): Promise<Hit[]> {
   const where = ["g.searchable = 1", "g.closed = 0", "g.blocked = 0"];
   const args: unknown[] = [];
-  const need = async (t: string, src: "n" | "k" | null) => {
+  const scoreParts: string[] = [];
+  const scoreArgs: unknown[] = [];
+  const hit = async (t: string, src: "n" | "k" | null) => {
     const srcSql = src ? " AND x.src = 'k'" : "";
-    if (prefix) {
-      where.push(`EXISTS (SELECT 1 FROM gift_terms x WHERE x.gift_id = g.id AND ((x.kind = 'w' AND x.h = ?) OR (x.kind = 'p' AND x.h = ?))${srcSql})`);
-      args.push(await wordHash(env, t), await prefixHash(env, t));
-    } else {
-      where.push(`EXISTS (SELECT 1 FROM gift_terms x WHERE x.gift_id = g.id AND x.kind = 'w' AND x.h = ?${srcSql})`);
-      args.push(await wordHash(env, t));
-    }
+    if (prefix) return { sql: `EXISTS (SELECT 1 FROM gift_terms x WHERE x.gift_id = g.id AND ((x.kind = 'w' AND x.h = ?) OR (x.kind = 'p' AND x.h = ?))${srcSql})`, args: [await wordHash(env, t), await prefixHash(env, t)] };
+    return { sql: `EXISTS (SELECT 1 FROM gift_terms x WHERE x.gift_id = g.id AND x.kind = 'w' AND x.h = ?${srcSql})`, args: [await wordHash(env, t)] };
   };
-  for (const t of q.tokens) await need(t, null);
-  for (const t of q.topic) await need(t, "k");
+  for (const t of q.tokens) { const h = await hit(t, null); scoreParts.push(`(CASE WHEN ${h.sql} THEN 1 ELSE 0 END)`); scoreArgs.push(...h.args); }
+  for (const t of q.topic) { const h = await hit(t, "k"); where.push(h.sql); args.push(...h.args); }
   if (q.category) { where.push("g.category = ?"); args.push(q.category); }
   if (q.design) { where.push("g.design = ?"); args.push(q.design); }
   // Exact match on a keyed hash of the normalized handle. Never combined with "no name": q.tokens is always required.
   if (q.handle) { where.push("EXISTS (SELECT 1 FROM gift_socials s WHERE s.gift_id = g.id AND s.platform = ? AND s.h = ?)"); args.push(q.handle.platform, q.handle.h); }
   // A card this receiver locked with wrong passwords disappears for them.
   if (q.who) { where.push("NOT EXISTS (SELECT 1 FROM gift_attempts a WHERE a.gift_id = g.id AND a.who = ? AND a.locked = 1)"); args.push(q.who); }
-  const sql = `SELECT g.id AS id, g.design AS design FROM gifts g WHERE ${where.join(" AND ")} ORDER BY g.created_at DESC LIMIT ${SEARCH_MAX_RESULTS}`;
-  return (await env.DB.prepare(sql).bind(...args).all<Hit>()).results;
+  // "Connected" filter: only gifts whose recipient is this account: every word of its nickname is a whole word of the recipient's name
+  // (same rule as "Maybe for you"), or one of the social handles on its profile equals a handle the sender entered.
+  if (q.connected) {
+    const ors: string[] = [];
+    if (q.connected.nameWords.length) {
+      const ands: string[] = [];
+      for (const w of q.connected.nameWords) { ands.push("EXISTS (SELECT 1 FROM gift_terms c WHERE c.gift_id = g.id AND c.kind = 'w' AND c.src = 'n' AND c.h = ?)"); args.push(await wordHash(env, w)); }
+      ors.push(`(${ands.join(" AND ")})`);
+    }
+    for (const hd of q.connected.handles) { ors.push("EXISTS (SELECT 1 FROM gift_socials cs WHERE cs.gift_id = g.id AND cs.platform = ? AND cs.h = ?)"); args.push(hd.platform, hd.h); }
+    where.push(ors.length ? `(${ors.join(" OR ")})` : "0 = 1");
+  }
+  const sql = `SELECT * FROM (SELECT g.id AS id, g.design AS design, g.meta_enc AS meta_enc, g.pw_hash AS pw_hash, g.created_at AS created_at, (${scoreParts.join(" + ")}) AS score FROM gifts g WHERE ${where.join(" AND ")}) WHERE score > 0 ORDER BY score DESC, created_at DESC LIMIT ${SEARCH_PAGE + 1} OFFSET ${offset}`;
+  return (await env.DB.prepare(sql).bind(...scoreArgs, ...args).all<Hit>()).results;
+}
+
+/** A signed, 24-hour reference to one gift, handed out only for gifts the sender made searchable. Password gifts still need the password. */
+async function publicRef(env: Env, giftId: string): Promise<string> {
+  const exp = Date.now() + 24 * 3600 * 1000;
+  const sig = (await hmacHex(env.SESSION_SECRET, `claim:${giftId}:${exp}`)).slice(0, 32);
+  return `c.${giftId}.${exp}.${sig}`;
 }
 
 /** Search words: ignore words shorter than 3 letters ("de", "j"), but at least one real word is required. */
@@ -205,10 +230,10 @@ function json(data: unknown, status = 200, extra: Record<string, string> = {}): 
   });
 }
 
-async function readJson(req: Request): Promise<Record<string, unknown>> {
+async function readJson(req: Request, max = 32_768): Promise<Record<string, unknown>> {
   if (!(req.headers.get("content-type") || "").toLowerCase().startsWith("application/json")) throw new HttpError(415, "Send JSON.");
   const text = await req.text();
-  if (text.length > 32_768) throw new HttpError(413, "That request is too big.");
+  if (text.length > max) throw new HttpError(413, "That request is too big.");
   try {
     const v = JSON.parse(text || "{}");
     if (!v || typeof v !== "object" || Array.isArray(v)) throw 0;
@@ -475,6 +500,15 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         env.DB.prepare("DELETE FROM post_hearts WHERE user_id=?").bind(u.id),
         env.DB.prepare("DELETE FROM post_comments WHERE user_id=?").bind(u.id),
         env.DB.prepare("DELETE FROM post_reports WHERE who=?").bind(u.id),
+        // Stories: theirs (with pages, hearts, comments, reports), plus their hearts, comments and reports on other stories.
+        env.DB.prepare("DELETE FROM story_pages WHERE story_id IN (SELECT id FROM stories WHERE author_id=?)").bind(u.id),
+        env.DB.prepare("DELETE FROM story_hearts WHERE story_id IN (SELECT id FROM stories WHERE author_id=?)").bind(u.id),
+        env.DB.prepare("DELETE FROM story_comments WHERE story_id IN (SELECT id FROM stories WHERE author_id=?)").bind(u.id),
+        env.DB.prepare("DELETE FROM story_reports WHERE story_id IN (SELECT id FROM stories WHERE author_id=?)").bind(u.id),
+        env.DB.prepare("DELETE FROM stories WHERE author_id=?").bind(u.id),
+        env.DB.prepare("DELETE FROM story_hearts WHERE user_id=?").bind(u.id),
+        env.DB.prepare("DELETE FROM story_comments WHERE user_id=?").bind(u.id),
+        env.DB.prepare("DELETE FROM story_reports WHERE who=?").bind(u.id),
         env.DB.prepare("DELETE FROM users WHERE id=?").bind(u.id),
       ]);
       return json({ ok: true }, 200, { "set-cookie": sessionCookie("", 0) });
@@ -558,12 +592,11 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       const pw = hasPw ? await hashPassword(await pwKey(env, id, pwNorm)) : { hash: "", salt: "" };
       const rToken = randomToken("r", 24);
       const sToken = randomToken("s", 24);
-      const claimCode = delivery === "search" ? `PSST-${randomCode(2)}` : null;
-      const K = env.APP_ENCRYPTION_KEY;
+            const K = env.APP_ENCRYPTION_KEY;
       const stmts = [
         env.DB.prepare("INSERT INTO gifts(id,sender_id,recipient_user_id,access_hash,sender_hash,claim_hash,design,category,delivery,searchable,meta_enc,title_enc,message_enc,hint_enc,created_at,pw_type_enc,pw_hint_enc,pw_hash,pw_salt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
           .bind(id, user?.id ?? null, recipientId, await hmacHex(env.SESSION_SECRET, "access:" + rToken), await hmacHex(env.SESSION_SECRET, "sender:" + sToken),
-            claimCode ? await hmacHex(env.SESSION_SECRET, "claim-code:" + claimCode) : null, design, category, delivery, delivery === "search" ? 1 : 0,
+            null, design, category, delivery, delivery === "search" ? 1 : 0,
             await encrypt(K, JSON.stringify({ name, birthday, ...soc, ...(song ? { song } : {}) })), await encrypt(K, title), await encrypt(K, message), await encrypt(K, hint), Date.now(),
             await encrypt(K, pwType), await encrypt(K, pwHint), pw.hash, pw.salt),
       ];
@@ -585,7 +618,6 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         id,
         recipientPath: delivery === "user" ? null : `/gift/${rToken}`,
         senderPath: `/chat/${sToken}`,
-        claimCode,
       }, 201);
     }
 
@@ -738,17 +770,49 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         if (!norm) throw bad("That doesn't look like a valid handle.");
         handle = { platform, h: await hmacHex(env.SEARCH_HMAC_KEY, `social:${platform}:${norm}`) };
       }
+      // "Connected": only gifts addressed to this account (see findGifts). Needs a login, because it is about who you are.
+      let connected: SearchInput["connected"] = null;
+      if (sp.get("connected") === "1") {
+        if (!user) throw new HttpError(401, "Log in to filter by people you're connected to.");
+        const soc = await socialsOf(env, user);
+        const handles: { platform: string; h: string }[] = [];
+        for (const site of Object.keys(HOSTS) as Site[]) {
+          const norm = normalizeHandle(site, soc[site] ?? "");
+          if (norm) handles.push({ platform: site, h: await hmacHex(env.SEARCH_HMAC_KEY, `social:${site}:${norm}`) });
+        }
+        const usable = (w: string) => Array.from(w).length >= MIN_PREFIX && Array.from(w).length <= MAX_WORD;
+        connected = { nameWords: tokenize(user.display_name).filter(usable).slice(0, 8), handles };
+      }
+      const page = Math.min(SEARCH_MAX_PAGES - 1, Math.max(0, Math.floor(Number(sp.get("page")) || 0)));
       const input: SearchInput = {
         tokens: searchWords(sp.get("q") || "", "Search", true), topic: searchWords(sp.get("topic") || "", "Topic", false), category, design, handle,
-        who: (await identOf(env, req, user, false)).who,
+        who: (await identOf(env, req, user, false)).who, connected,
       };
       // A "partial-match" query is one where prefix matching found something whole-word matching did not.
       // Those are what make guessing name prefixes possible, so they get a stricter per-IP limit.
-      const whole = new Set((await findGifts(env, input, false)).map((r) => r.id));
-      const wide = await findGifts(env, input, true);
+      const offset = page * SEARCH_PAGE;
+      const whole = new Set((await findGifts(env, input, false, offset)).map((r) => r.id));
+      const wide = await findGifts(env, input, true, offset);
       if (wide.some((r) => !whole.has(r.id))) await rateLimit(env, req, "search-partial", 10, 60);
-      // Only the design. No total, no offset/cursor, no names, links, messages or ids.
-      return json({ results: wide.map((r) => ({ design: r.design })), count: wide.length });
+      const more = wide.length > SEARCH_PAGE && page < SEARCH_MAX_PAGES - 1;
+      // The recipient's name (so a card can say "Message for Aubrey"), the design, whether it has a password, and a signed
+      // reference to open it. Never the sender, the message or any links.
+      const results = await Promise.all(wide.slice(0, SEARCH_PAGE).map(async (r) => {
+        let name = "Someone";
+        try { name = (JSON.parse(await decrypt(env.APP_ENCRYPTION_KEY, r.meta_enc)) as { name?: string }).name || "Someone"; } catch { /* keep the fallback */ }
+        return { design: r.design, name, locked: !!r.pw_hash, ref: await publicRef(env, r.id) };
+      }));
+      return json({ results, count: results.length, more, page });
+    }
+    // A random public gift. Same rules as search: it can be opened right away unless the sender set a password.
+    if (p === "/api/random" && method === "GET") {
+      await rateLimit(env, req, "random", 30, 60);
+      const who = (await identOf(env, req, user, false)).who;
+      const row = await env.DB.prepare(
+        `SELECT g.id AS id, g.design AS design, g.pw_hash AS pw_hash FROM gifts g WHERE g.searchable = 1 AND g.closed = 0 AND g.blocked = 0${who ? " AND NOT EXISTS (SELECT 1 FROM gift_attempts a WHERE a.gift_id = g.id AND a.who = ? AND a.locked = 1)" : ""} ORDER BY RANDOM() LIMIT 1`,
+      ).bind(...(who ? [who] : [])).first<{ id: string; design: string; pw_hash: string }>();
+      if (!row) throw new HttpError(404, "No public gifts to open yet.");
+      return json({ design: row.design, locked: !!row.pw_hash, ref: await publicRef(env, row.id) });
     }
     if (p === "/api/claim" && method === "POST") {
       await rateLimit(env, req, "claim", 10, 600);
@@ -756,9 +820,7 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       const code = str(b.code, 40, "Claim code", true).toUpperCase().replace(/\s+/g, "");
       const g = await env.DB.prepare("SELECT id FROM gifts WHERE claim_hash = ? AND closed = 0").bind(await hmacHex(env.SESSION_SECRET, "claim-code:" + code)).first<{ id: string }>();
       if (!g) throw new HttpError(404, "That code doesn't match. Check it with the sender.");
-      const exp = Date.now() + 24 * 3600 * 1000;
-      const sig = (await hmacHex(env.SESSION_SECRET, `claim:${g.id}:${exp}`)).slice(0, 32);
-      return json({ ref: `c.${g.id}.${exp}.${sig}` });
+      return json({ ref: await publicRef(env, g.id) });
     }
 
     // ----- dashboard lists -----
@@ -812,12 +874,12 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         order = `(SELECT COUNT(*) FROM gift_terms x WHERE x.gift_id = g.id AND x.kind = 'w' AND x.src = 'k' AND x.h IN (${hobbyWords.map(() => "?").join(",")})) DESC, g.created_at DESC`;
         for (const w of hobbyWords) args.push(await wordHash(env, w)); // placeholders in ORDER BY come after the WHERE ones
       }
-      const rows = (await env.DB.prepare(`SELECT g.id AS id, g.design AS design FROM gifts g WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT 40`).bind(...args).all<Hit>()).results;
+      const rows = (await env.DB.prepare(`SELECT g.id AS id, g.design AS design, g.pw_hash AS pw_hash FROM gifts g WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT 40`).bind(...args).all<Hit>()).results;
       const gone = new Set((await env.DB.prepare("SELECT k FROM maybe_dismissed WHERE user_id = ?").bind(u.id).all<{ k: string }>()).results.map((r) => r.k));
-      const items: { key: string; design: string }[] = [];
+      const items: { key: string; design: string; locked: boolean; ref: string }[] = [];
       for (const r of rows) {
         const key = (await hmacHex(env.SESSION_SECRET, `maybe:${u.id}:${r.id}`)).slice(0, 24);
-        if (!gone.has(key)) items.push({ key, design: r.design });
+        if (!gone.has(key)) items.push({ key, design: r.design, locked: !!r.pw_hash, ref: await publicRef(env, r.id) });
         if (items.length >= MAYBE_MAX) break;
       }
       return json({ items });
@@ -954,6 +1016,128 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         if (n >= REPORTS_TO_HIDE) {
           await env.DB.prepare(cid ? "UPDATE post_comments SET hidden = 1 WHERE id = ?" : "UPDATE posts SET hidden = 1 WHERE id = ?").bind(cid || postId).run();
         }
+        return json({ ok: true }, 201);
+      }
+    }
+
+    // ----- stories: a title plus text pages, read like a book. Public, same rules as the feed (no links, numbers or handles). -----
+    // Reading is open to everyone. Posting, hearts, comments and reports need an account. No user ids are ever returned.
+    type StoryRow = { id: string; author_id: string; title: string; created_at: number; username: string; display_name: string; hearts: number; comments: number; hearted: number };
+    const storyCols = `s.id, s.author_id, s.title, s.created_at, u.username, u.display_name,
+      (SELECT COUNT(*) FROM story_hearts h WHERE h.story_id = s.id) AS hearts,
+      (SELECT COUNT(*) FROM story_comments c WHERE c.story_id = s.id AND c.hidden = 0) AS comments,
+      (SELECT COUNT(*) FROM story_hearts h2 WHERE h2.story_id = s.id AND h2.user_id = ?) AS hearted`;
+    const shapeStories = async (rows: StoryRow[]) => {
+      const pages = new Map<string, string[]>();
+      if (rows.length) {
+        const got = (await env.DB.prepare(`SELECT story_id, text FROM story_pages WHERE story_id IN (${rows.map(() => "?").join(",")}) ORDER BY story_id, page_number`).bind(...rows.map((r) => r.id)).all<{ story_id: string; text: string }>()).results;
+        for (const g of got) pages.set(g.story_id, [...(pages.get(g.story_id) ?? []), g.text]);
+      }
+      return rows.map((r) => ({
+        id: r.id, title: r.title, time: r.created_at, pages: pages.get(r.id) ?? [], hearts: r.hearts, comments: r.comments, hearted: !!r.hearted,
+        mine: !!user && r.author_id === user.id, author: { username: r.username, nickname: r.display_name },
+      }));
+    };
+    if (p === "/api/stories" && method === "GET") {
+      await rateLimit(env, req, "feed", 90, 60);
+      const before = Number(url.searchParams.get("before")) || Date.now() + 1;
+      const rows = (await env.DB.prepare(`SELECT ${storyCols} FROM stories s JOIN users u ON u.id = s.author_id WHERE s.hidden = 0 AND s.created_at < ? ORDER BY s.created_at DESC LIMIT ?`)
+        .bind(user?.id ?? "", before, STORY_PAGE_SIZE + 1).all<StoryRow>()).results;
+      const page = rows.slice(0, STORY_PAGE_SIZE);
+      return json({ items: await shapeStories(page), next: rows.length > STORY_PAGE_SIZE ? page[page.length - 1].created_at : null });
+    }
+    if (p === "/api/stories" && method === "POST") {
+      const u = need();
+      await rateLimit(env, req, "story", 20, 3600);
+      const b = await readJson(req, 65_536);
+      const title = str(b.title, MAX_STORY_TITLE, "Title", true);
+      if (!Array.isArray(b.pages) || b.pages.length < 1) throw bad("Add at least one page.");
+      if (b.pages.length > MAX_STORY_PAGES) throw bad(`A story can have up to ${MAX_STORY_PAGES} pages.`);
+      const texts = b.pages.map((x, i) => {
+        const t = typeof x === "string" ? x.trim() : "";
+        if (!t) throw bad(`Page ${i + 1} is empty.`);
+        if (t.length > MAX_STORY_PAGE) throw bad(`Page ${i + 1} is too long (up to ${MAX_STORY_PAGE} characters).`);
+        return t;
+      });
+      for (const t of [title, ...texts]) { const why = checkPostText(t); if (why) throw bad(why); }
+      const recent = (await env.DB.prepare("SELECT COUNT(*) AS n FROM stories WHERE author_id = ? AND created_at > ?").bind(u.id, Date.now() - 3_600_000).first<{ n: number }>())?.n ?? 0;
+      if (recent >= 5) throw new HttpError(429, "You're posting too fast. Try again in a little while.");
+      const id = randomToken("st", 12);
+      const stmts = [env.DB.prepare("INSERT INTO stories(id,author_id,title,created_at) VALUES(?,?,?,?)").bind(id, u.id, title, Date.now())];
+      // D1 allows 100 bound values per statement: 3 per page row, so insert 30 rows at most in one go (we allow 30 pages).
+      stmts.push(env.DB.prepare(`INSERT INTO story_pages(story_id,page_number,text) VALUES ${texts.map(() => "(?,?,?)").join(",")}`).bind(...texts.flatMap((t, i) => [id, i + 1, t])));
+      await env.DB.batch(stmts);
+      return json({ id }, 201);
+    }
+    if ((m = p.match(/^\/api\/stories\/(st_[A-Za-z0-9_-]{6,40})(?:\/(heart|comments|report))?(?:\/(c_[A-Za-z0-9_-]{6,40}))?$/))) {
+      const [, storyId, sub, commentId] = m;
+      const story = await env.DB.prepare("SELECT id, author_id, hidden FROM stories WHERE id = ?").bind(storyId).first<{ id: string; author_id: string; hidden: number }>();
+      if (!story || (story.hidden && !(user && story.author_id === user.id))) throw new HttpError(404, "That story isn't available.");
+
+      if (!sub && method === "GET") {
+        await rateLimit(env, req, "feed", 90, 60);
+        const row = await env.DB.prepare(`SELECT ${storyCols} FROM stories s JOIN users u ON u.id = s.author_id WHERE s.id = ?`).bind(user?.id ?? "", storyId).first<StoryRow>();
+        return json({ item: row ? (await shapeStories([row]))[0] : null });
+      }
+      if (!sub && method === "DELETE") {
+        const u = need();
+        if (story.author_id !== u.id) throw new HttpError(403, "You can only delete your own stories.");
+        await env.DB.batch(["story_pages", "story_hearts", "story_comments", "story_reports"].map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE story_id = ?`).bind(storyId))
+          .concat(env.DB.prepare("DELETE FROM stories WHERE id = ?").bind(storyId)));
+        return json({ ok: true });
+      }
+      if (sub === "heart" && !commentId && method === "POST") {
+        const u = need();
+        await rateLimit(env, req, "heart", 120, 60);
+        const had = await env.DB.prepare("SELECT 1 FROM story_hearts WHERE story_id = ? AND user_id = ?").bind(storyId, u.id).first();
+        await env.DB.prepare(had ? "DELETE FROM story_hearts WHERE story_id = ? AND user_id = ?" : "INSERT OR IGNORE INTO story_hearts(story_id,user_id) VALUES(?,?)").bind(storyId, u.id).run();
+        const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM story_hearts WHERE story_id = ?").bind(storyId).first<{ n: number }>())?.n ?? 0;
+        return json({ hearted: !had, hearts: n });
+      }
+      if (sub === "comments" && !commentId && method === "GET") {
+        await rateLimit(env, req, "feed", 90, 60);
+        const rows = (await env.DB.prepare(
+          "SELECT c.id, c.user_id, c.body, c.created_at, u.username, u.display_name FROM story_comments c JOIN users u ON u.id = c.user_id WHERE c.story_id = ? AND c.hidden = 0 ORDER BY c.created_at LIMIT 100",
+        ).bind(storyId).all<{ id: string; user_id: string; body: string; created_at: number; username: string; display_name: string }>()).results;
+        return json({
+          items: rows.map((r) => ({
+            id: r.id, body: r.body, time: r.created_at, author: { username: r.username, nickname: r.display_name },
+            mine: !!user && r.user_id === user.id, canDelete: !!user && (r.user_id === user.id || story.author_id === user.id),
+          })),
+        });
+      }
+      if (sub === "comments" && !commentId && method === "POST") {
+        const u = need();
+        await rateLimit(env, req, "comment", 60, 3600);
+        const b = await readJson(req);
+        const text = str(b.text, MAX_COMMENT, "Comment", true);
+        const why = checkPostText(text);
+        if (why) throw bad(why);
+        const mine = (await env.DB.prepare("SELECT COUNT(*) AS n FROM story_comments WHERE user_id = ? AND created_at > ?").bind(u.id, Date.now() - 3_600_000).first<{ n: number }>())?.n ?? 0;
+        if (mine >= 30) throw new HttpError(429, "You're commenting too fast. Try again in a little while.");
+        const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM story_comments WHERE story_id = ?").bind(storyId).first<{ n: number }>())?.n ?? 0;
+        if (n >= MAX_COMMENTS_PER_POST) throw new HttpError(409, "Comments are closed on this story.");
+        const id = randomToken("c", 12);
+        await env.DB.prepare("INSERT INTO story_comments(id,story_id,user_id,body,created_at) VALUES(?,?,?,?,?)").bind(id, storyId, u.id, text, Date.now()).run();
+        return json({ id }, 201);
+      }
+      if (sub === "comments" && commentId && method === "DELETE") {
+        const u = need();
+        const c = await env.DB.prepare("SELECT user_id FROM story_comments WHERE id = ? AND story_id = ?").bind(commentId, storyId).first<{ user_id: string }>();
+        if (!c) throw new HttpError(404, "That comment isn't available.");
+        if (c.user_id !== u.id && story.author_id !== u.id) throw new HttpError(403, "You can't delete that comment.");
+        await env.DB.prepare("DELETE FROM story_comments WHERE id = ? AND story_id = ?").bind(commentId, storyId).run();
+        return json({ ok: true });
+      }
+      if (sub === "report" && !commentId && method === "POST") {
+        const u = need();
+        await rateKey(env, `report:${u.id}`, 20, 3600, "Too many reports. Try again later.");
+        const b = await readJson(req);
+        const reason = str(b.reason, 60, "Reason", true);
+        if (!REPORT_REASONS.includes(reason)) throw bad("Pick a reason.");
+        await env.DB.prepare("INSERT OR IGNORE INTO story_reports(story_id,who,reason,created_at) VALUES(?,?,?,?)").bind(storyId, u.id, reason, Date.now()).run();
+        const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM story_reports WHERE story_id = ?").bind(storyId).first<{ n: number }>())?.n ?? 0;
+        if (n >= REPORTS_TO_HIDE) await env.DB.prepare("UPDATE stories SET hidden = 1 WHERE id = ?").bind(storyId).run();
         return json({ ok: true }, 201);
       }
     }

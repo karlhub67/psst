@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { navigate, usePath, useSearch } from "../lib/router";
 import { SearchIcon } from "./icons";
 
-const FILTER_KEYS = ["category", "design", "topic", "platform", "handle"];
+const FILTER_KEYS = ["category", "design", "topic", "platform", "handle", "connected"];
 
 /** Search field. Enter or the button opens the results page (/search?q=...). Filters are kept when searching again from the results page. */
 export default function SearchBox({ autoFocus = false, onDone, className = "" }: { autoFocus?: boolean; onDone?: () => void; className?: string }) {
@@ -29,7 +29,7 @@ export default function SearchBox({ autoFocus = false, onDone, className = "" }:
   return (
     <form role="search" onSubmit={submit} noValidate className={`flex items-center gap-2 ${className}`}>
       <label htmlFor="search-box" className="sr-only">Search</label>
-      <input id="search-box" type="search" enterKeyHint="search" value={q} onChange={(e) => setQ(e.target.value)} maxLength={100} autoComplete="off" autoFocus={autoFocus}
+      <input id="search-box" name="psst_lookup" type="search" enterKeyHint="search" value={q} onChange={(e) => setQ(e.target.value)} maxLength={100} autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false} data-lpignore="true" data-1p-ignore autoFocus={autoFocus}
         placeholder="Search"
         className="block min-h-11 min-w-0 flex-1 rounded-full border-2 border-blush-100 bg-white px-4 py-2 text-base text-ink placeholder:text-ink/40 focus-visible:border-blush-500 focus-visible:outline-none" />
       <button type="submit" aria-label="Search" className="press grid h-11 w-11 shrink-0 place-items-center rounded-full bg-blush-500 text-white shadow-md shadow-blush-500/30"><SearchIcon /></button>

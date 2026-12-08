@@ -14,7 +14,7 @@ const legal = [
 ];
 const shortcuts = [
   { to: "/", label: "Home" },
-  { to: "/send", label: "Send a Secret" },
+  { to: "/send?m=gift", label: "Send a Secret" },
   { to: "/inbox", label: "My Inbox" },
   { to: "/sent", label: "My Sent Gifts" },
   { to: "/archive", label: "My Archive" },
@@ -70,7 +70,7 @@ export default function Settings() {
           <>
             <p className="text-sm text-ink/70">Browsing as a guest.</p>
             <div className="mt-3 flex flex-wrap gap-3"><ButtonLink to="/login">Log In</ButtonLink><ButtonLink to="/register" variant="outline">Register</ButtonLink></div>
-            <p className="mt-3 text-sm"><Link to="/send" className="font-semibold text-blush-700 underline">Continue as guest</Link></p>
+            <p className="mt-3 text-sm"><Link to="/send?m=gift" className="font-semibold text-blush-700 underline">Continue as guest</Link></p>
           </>
         )}
       </Section>

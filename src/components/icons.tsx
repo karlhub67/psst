@@ -119,3 +119,18 @@ export const PlayIcon = (p: P) => (
 export const PauseIcon = (p: P) => (
   <Svg {...p} fill="currentColor"><path d="M7 5.5h3.5v13H7zM13.5 5.5H17v13h-3.5z" /></Svg>
 );
+export const ShareIcon = (p: P) => (
+  <Svg {...p}><path d="M12 15V4" /><path d="M7.5 8.2 12 3.7l4.5 4.5" /><path d="M5 12.5V19a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19v-6.5" /></Svg>
+);
+export const BookIcon = (p: P) => (
+  <Svg {...p}><path d="M12 6.5C10.5 5.3 8.2 4.8 5 5v13c3.2-.2 5.5.3 7 1.5 1.5-1.2 3.8-1.7 7-1.5V5c-3.2-.2-5.5.3-7 1.5z" /><path d="M12 6.5v13" /></Svg>
+);
+export const ChevronUpIcon = (p: P) => (
+  <Svg {...p}><path d="M6 14.5 12 8.5l6 6" /></Svg>
+);
+export const ArrowUpIcon = (p: P) => (
+  <Svg {...p}><path d="M12 19V5" /><path d="M6.5 10.5 12 5l5.5 5.5" /></Svg>
+);
+export const ArrowDownIcon = (p: P) => (
+  <Svg {...p}><path d="M12 5v14" /><path d="M6.5 13.5 12 19l5.5-5.5" /></Svg>
+);

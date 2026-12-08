@@ -1,46 +1,73 @@
 import { useEffect, useState, type FormEvent } from "react";
-import ClaimModal from "../components/Claim";
-import { GiftArt, designs, type DesignId } from "../components/gifts";
+import { GiftArt, designKind, designs, type DesignId } from "../components/gifts";
+import PasswordModal from "../components/PasswordModal";
 import PageBar from "../components/PageBar";
 import SearchBox from "../components/SearchBox";
-import { FunnelIcon } from "../components/icons";
-import { Button, Modal, SelectField, TextField } from "../components/ui";
-import { api, ApiError } from "../lib/api";
+import { FunnelIcon, LockIcon } from "../components/icons";
+import { Button, Modal, SelectField, TextField, Toggle } from "../components/ui";
+import { api, ApiError, useSession } from "../lib/api";
 import { navigate, useSearch } from "../lib/router";
 import { categories } from "../lib/sample";
 import { tokenize } from "../lib/validate";
 
-type Result = { design: DesignId };
-type State = { status: "idle" | "loading" | "done" | "error"; results: Result[]; error: string };
-const FILTERS = ["topic", "category", "design", "platform", "handle"] as const;
+type Result = { design: DesignId; name: string; locked: boolean; ref: string };
+type Found = { results: Result[]; more: boolean; page: number };
+type State = { status: "idle" | "loading" | "done" | "error"; results: Result[]; error: string; more: boolean; page: number; loadingMore: boolean };
+const FILTERS = ["topic", "category", "design", "platform", "handle", "connected"] as const;
 const PLATFORMS = [["facebook", "Facebook"], ["instagram", "Instagram"], ["tiktok", "TikTok"]] as const;
 
-/** /search?q=...&topic=...&category=...&design=...&platform=...&handle=...  Everything is kept in the URL. */
+/** /search?q=...&topic=...&category=...&design=...&platform=...&handle=...&connected=1  Everything is kept in the URL. */
 export default function Search() {
   const search = useSearch();
   const params = new URLSearchParams(search);
   const q = (params.get("q") ?? "").trim();
-  const [st, setSt] = useState<State>({ status: "idle", results: [], error: "" });
+  const [st, setSt] = useState<State>({ status: "idle", results: [], error: "", more: false, page: 0, loadingMore: false });
   const [filtering, setFiltering] = useState(false);
-  const [claim, setClaim] = useState(false);
+  const [pw, setPw] = useState<string | null>(null); // reference of the password gift being opened
+  const [rnd, setRnd] = useState<{ busy: boolean; error: string }>({ busy: false, error: "" });
   const active = FILTERS.filter((k) => k !== "platform" && params.get(k)).length;
 
+  const query = (page: number) => {
+    const p = new URLSearchParams(search);
+    const qs = new URLSearchParams({ q: (p.get("q") ?? "").trim() });
+    for (const k of FILTERS) { const v = p.get(k); if (v) qs.set(k, v); }
+    if (page > 0) qs.set("page", String(page));
+    return qs;
+  };
   useEffect(() => {
     const p = new URLSearchParams(search);
     const term = (p.get("q") ?? "").trim();
     if (!tokenize(term).some((t) => t.length >= 3)) {
-      setSt({ status: "error", results: [], error: term ? "Type at least 3 letters of a name or keyword." : "Type a name or keyword in the search box." });
+      setSt({ status: "error", results: [], error: term ? "Type at least 3 letters of a name or keyword." : "Type a name or keyword in the search box.", more: false, page: 0, loadingMore: false });
       return;
     }
-    const qs = new URLSearchParams({ q: term });
-    for (const k of FILTERS) { const v = p.get(k); if (v) qs.set(k, v); }
     let off = false;
-    setSt({ status: "loading", results: [], error: "" });
-    api<{ results: Result[] }>(`/api/search?${qs}`)
-      .then((r) => { if (!off) setSt({ status: "done", results: r.results, error: "" }); })
-      .catch((e) => { if (!off) setSt({ status: "error", results: [], error: e instanceof ApiError ? e.message : "Search failed. Try again." }); });
+    setSt({ status: "loading", results: [], error: "", more: false, page: 0, loadingMore: false });
+    api<Found>(`/api/search?${query(0)}`)
+      .then((r) => { if (!off) setSt({ status: "done", results: r.results, error: "", more: r.more, page: 0, loadingMore: false }); })
+      .catch((e) => { if (!off) setSt({ status: "error", results: [], error: e instanceof ApiError ? e.message : "Search failed. Try again.", more: false, page: 0, loadingMore: false }); });
     return () => { off = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search]);
+
+  const loadMore = async () => {
+    if (st.loadingMore) return;
+    const next = st.page + 1;
+    setSt((x) => ({ ...x, loadingMore: true }));
+    try {
+      const r = await api<Found>(`/api/search?${query(next)}`);
+      setSt((x) => ({ ...x, results: [...x.results, ...r.results.filter((n) => !x.results.some((o) => o.ref.split(".")[1] === n.ref.split(".")[1]))], more: r.more, page: next, loadingMore: false }));
+    } catch (e) { setSt((x) => ({ ...x, loadingMore: false, error: e instanceof ApiError ? e.message : "Couldn't load more." })); }
+  };
+
+  /** A gift without a password opens right away, for anyone. One with a password asks for it first (the server checks it). */
+  const openResult = (ref: string, locked: boolean) => { if (locked) setPw(ref); else navigate(`/gift/${ref}`); };
+
+  const random = async () => {
+    setRnd({ busy: true, error: "" });
+    try { const r = await api<{ ref: string; locked: boolean }>("/api/random"); setRnd({ busy: false, error: "" }); openResult(r.ref, r.locked); }
+    catch (e) { setRnd({ busy: false, error: e instanceof ApiError ? e.message : "Couldn't pick one. Try again." }); }
+  };
 
   const apply = (filters: Record<string, string>) => {
     const p = new URLSearchParams();
@@ -74,32 +101,46 @@ export default function Search() {
             {active > 0 && <Button className="mt-4" variant="outline" onClick={() => apply({})}>Clear filters</Button>}
           </div>
         )}
-        {st.status === "done" && st.results.map((r, i) => (
-          <div key={i} className="a-fade flex items-center gap-4 rounded-3xl border border-blush-100 bg-white p-4 shadow-sm">
+        {st.status === "done" && st.results.map((r) => (
+          <div key={r.ref.split(".")[1]} className="a-fade flex items-center gap-3 rounded-3xl border border-blush-100 bg-white p-4 shadow-sm">
             <GiftArt design={r.design} className="h-16 w-16 shrink-0" />
-            <p className="min-w-0 flex-1 font-semibold">A mystery message was found!</p>
-            <Button onClick={() => setClaim(true)}>Open</Button>
+            <div className="min-w-0 flex-1">
+              <p className="break-words font-semibold leading-snug">Message for {r.name}</p>
+              <p className="mt-0.5 flex items-center gap-1 text-xs text-ink/60">
+                {designKind(r.design) === "envelope" ? "Confession card" : "Gift"}{r.locked && <><span aria-hidden="true">·</span><LockIcon className="h-3.5 w-3.5" />Password</>}
+              </p>
+            </div>
+            <Button onClick={() => openResult(r.ref, r.locked)}>Open</Button>
           </div>
         ))}
-        {st.status === "done" && st.results.length > 0 && <p className="text-center text-xs text-ink/60">Showing up to 10 results.</p>}
-        
+        {st.status === "done" && st.results.length > 0 && <p className="text-center text-xs text-ink/60">Showing up to 10 results at a time.</p>}
+        {st.status === "done" && st.more && (
+          <div className="text-center"><Button variant="outline" onClick={loadMore} disabled={st.loadingMore}>{st.loadingMore ? "…" : "Show more"}</Button></div>
+        )}
+        {st.status === "done" && st.error && <p role="alert" className="text-center text-xs font-medium text-red-700">{st.error}</p>}
+        <div className="pt-2 text-center">
+          <Button variant="ghost" onClick={random} disabled={rnd.busy}>{rnd.busy ? "…" : "Open a random gift"}</Button>
+          {rnd.error && <p role="alert" className="mt-1 text-xs font-medium text-red-700">{rnd.error}</p>}
+        </div>
+
       </div>
 
       {filtering && <FilterModal params={params} onClose={() => setFiltering(false)} onSave={(f) => { setFiltering(false); apply(f); }} />}
-      {claim && <ClaimModal onClose={() => setClaim(false)} />}
+      {pw && <PasswordModal giftRef={pw} onClose={() => setPw(null)} />}
     </div>
     </>
   );
 }
 
 function FilterModal({ params, onClose, onSave }: { params: URLSearchParams; onClose: () => void; onSave: (f: Record<string, string>) => void }) {
-  const init = () => ({ topic: params.get("topic") ?? "", category: params.get("category") ?? "", design: params.get("design") ?? "", platform: params.get("platform") ?? "facebook", handle: params.get("handle") ?? "" });
+  const init = () => ({ topic: params.get("topic") ?? "", category: params.get("category") ?? "", design: params.get("design") ?? "", platform: params.get("platform") ?? "facebook", handle: params.get("handle") ?? "", connected: params.get("connected") === "1" });
   const [f, setF] = useState(init);
-  const set = (k: keyof typeof f, v: string) => setF((p) => ({ ...p, [k]: v }));
+  const { me } = useSession();
+  const set = (k: "topic" | "category" | "design" | "platform" | "handle", v: string) => setF((p) => ({ ...p, [k]: v }));
   const submit = (e: FormEvent) => {
     e.preventDefault();
     // A platform without a handle means nothing, so it isn't sent.
-    onSave({ topic: f.topic, category: f.category, design: f.design, handle: f.handle, platform: f.handle.trim() ? f.platform : "" });
+    onSave({ topic: f.topic, category: f.category, design: f.design, handle: f.handle, platform: f.handle.trim() ? f.platform : "", connected: f.connected && me ? "1" : "" });
   };
   return (
     <Modal title="Make your search more accurate" onClose={onClose}>
@@ -121,14 +162,18 @@ function FilterModal({ params, onClose, onSave }: { params: URLSearchParams; onC
               {PLATFORMS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select>
             <label className="sr-only" htmlFor="f-handle">Handle</label>
-            <input id="f-handle" value={f.handle} onChange={(e) => set("handle", e.target.value)} maxLength={200} autoComplete="off" placeholder="@name or profile link"
+            <input id="f-handle" name="fld_social_ref" value={f.handle} onChange={(e) => set("handle", e.target.value)} maxLength={200} autoComplete="off" placeholder="@name or profile link"
               className="min-h-11 min-w-0 flex-1 rounded-2xl border-2 border-blush-100 bg-white px-4 text-base focus-visible:border-blush-500 focus-visible:outline-none" />
           </div>
           <p className="text-xs text-ink/60">Must match exactly. It only narrows a name search, and is never shown or stored in plain text.</p>
         </fieldset>
+        <div className="rounded-2xl border-2 border-blush-100 px-3">
+          <Toggle label="Only people connected to me" checked={f.connected && !!me} onChange={(v) => setF((p) => ({ ...p, connected: v }))}
+            hint={me ? "Hides messages for someone else with the same name. Matches your nickname and the social links on your profile." : "Log in to use this."} />
+        </div>
         <div className="flex gap-3">
           <Button type="submit">Save</Button>
-          <Button variant="outline" onClick={() => setF({ topic: "", category: "", design: "", platform: "facebook", handle: "" })}>Clear</Button>
+          <Button variant="outline" onClick={() => setF({ topic: "", category: "", design: "", platform: "facebook", handle: "", connected: false })}>Clear</Button>
         </div>
       </form>
     </Modal>

@@ -28,15 +28,17 @@ const miaCookie = cookie;
 // guest sends searchable gift
 cookie = "";
 r = await call("POST", "/api/gifts", { name: "Maria Santos", message: "You are great", title: "Hi", hint: "class", hobbies: "music", description: "BSIT", design: "pink-box", category: "Just Because", delivery: "search", agree: true });
-assert.equal(r.s, 201, JSON.stringify(r.b)); const g = r.b; assert.match(g.claimCode, /^PSST-/); assert.ok(g.recipientPath.startsWith("/gift/r_"));
+assert.equal(r.s, 201, JSON.stringify(r.b)); const g = r.b; assert.ok(!("claimCode" in g)); assert.ok(g.recipientPath.startsWith("/gift/r_"));
 const rRef = g.recipientPath.split("/")[2], sRef = g.senderPath.split("/")[2];
 // search & claim
-r = await call("GET", "/api/search?q=bsit"); assert.equal(r.b.results.length, 1); assert.deepEqual(Object.keys(r.b.results[0]), ["design"]);
+r = await call("GET", "/api/search?q=bsit"); assert.equal(r.b.results.length, 1); assert.deepEqual(Object.keys(r.b.results[0]).sort(), ["design", "locked", "name", "ref"]); assert.equal(r.b.results[0].name, "Maria Santos"); assert.equal(r.b.results[0].locked, false);
 assert.equal((await call("GET", "/api/search?q=zzzz")).b.results.length, 0);
 assert.equal((await call("GET", "/api/search?q=ab")).s, 400);
 assert.equal((await call("POST", "/api/claim", { code: "PSST-NOPE" })).s, 404);
-r = await call("POST", "/api/claim", { code: g.claimCode.toLowerCase() }); assert.equal(r.s, 200);
-const cRef = r.b.ref;
+// a public gift with no password opens straight from the search result: no claim code, no modal
+const cRef = r.b.results[0].ref; assert.match(cRef, /^c\./);
+r = await call("GET", `/api/ref/${cRef}/meta`); assert.equal(r.s, 200); assert.equal(r.b.passwordRequired, false);
+assert.equal((await call("GET", `/api/ref/c.${cRef.split(".")[1]}.${cRef.split(".")[2]}.${"0".repeat(32)}/meta`)).s, 404); // a forged reference is refused
 // open (via claim ref and via link)
 r = await call("POST", `/api/ref/${cRef}/open`); assert.equal(r.b.message, "You are great");
 assert.equal((await call("POST", `/api/ref/${sRef}/open`)).s, 403);
@@ -83,7 +85,7 @@ const code0 = (await call("POST", "/api/auth/recover", { username: "miamia01", c
 const savedCookie = cookie; cookie = "";
 let ipn = 0; const nextIp = () => `10.0.0.${++ipn}`; // each search gets its own IP so rate limits don't interfere
 const find = (qs, ip = nextIp()) => call("GET", "/api/search?" + qs, null, "", ip);
-const SECRET_BITS = ["madrid", "john", "facebook", "instagram", "tiktok", "carl.madrid", "carl_j", "mad.tok", "Hello Carl", "photography"];
+const SECRET_BITS = ["facebook", "instagram", "tiktok", "carl.madrid", "carl_j", "mad.tok", "Hello Carl", "photography"];
 const carl = await call("POST", "/api/gifts", { name: "Carl John Madrid", message: "Hello Carl, this is my secret", title: "T", hint: "H", hobbies: "photography, hiking", description: "", design: "heart-envelope", category: "Secret Crush", delivery: "search", agree: true,
   facebook: "https://facebook.com/carl.madrid", instagram: "https://instagram.com/carl_j", tiktok: "https://tiktok.com/@mad.tok" });
 assert.equal(carl.s, 201, JSON.stringify(carl.b));
@@ -91,12 +93,14 @@ const jose = await call("POST", "/api/gifts", { name: "José  Peña", message: "
 assert.equal(jose.s, 201, JSON.stringify(jose.b));
 // whole words match on their own, in any order, case-insensitively
 for (const q of ["carl", "CARL", "john", "madrid", "Carl John", "madrid carl", "Carl John Madrid", "  carl    john  ", "Carl J"]) {
-  r = await find("q=" + encodeURIComponent(q)); assert.equal(r.s, 200, q); assert.equal(r.b.results.length, 1, `"${q}" should find the gift`); assert.deepEqual(r.b.results[0], { design: "heart-envelope" }); assert.equal(r.b.count, 1);
+  r = await find("q=" + encodeURIComponent(q)); assert.equal(r.s, 200, q); assert.equal(r.b.results.length, 1, `"${q}" should find the gift`); assert.equal(r.b.results[0].design, "heart-envelope"); assert.equal(r.b.results[0].name, "Carl John Madrid"); assert.equal(r.b.count, 1);
 }
 // partial words (3+ letters) are prefixes
 for (const q of ["car", "mad", "madri", "Car Joh", "joh mad"]) { r = await find("q=" + q); assert.equal(r.s, 200, q); assert.equal(r.b.results.length, 1, `"${q}" should find the gift`); }
 // not substrings, not unknown words, every word must match
-for (const q of ["arl", "carlos", "madridd", "carl zzz", "zzz"]) { r = await find("q=" + q); assert.equal(r.s, 200, q); assert.equal(r.b.results.length, 0, `"${q}" should not find the gift`); }
+for (const q of ["arl", "carlos", "madridd", "zzz"]) { r = await find("q=" + q); assert.equal(r.s, 200, q); assert.equal(r.b.results.length, 0, `"${q}" should not find the gift`); }
+// any word can match (both directions): extra words that match nothing don't hide the gift; more matching words rank higher
+r = await find("q=" + encodeURIComponent("carl zzz")); assert.equal(r.b.results.length, 1, "carl zzz");
 // too short or empty -> 400
 for (const q of ["ca", "c", "", "  ", "a b", "!!"]) assert.equal((await find("q=" + encodeURIComponent(q))).s, 400, `"${q}" should be rejected`);
 assert.equal((await find("q=" + "a".repeat(31))).s, 400);
@@ -125,14 +129,16 @@ for (const out of everything) for (const bit of SECRET_BITS) assert.ok(!out.toLo
 for (const qs of ["q=facebook", "q=instagram", "q=tiktok", "q=https", "q=www"]) assert.equal((await find(qs)).b.results.length, 0, qs); // social links are not indexed at all
 assert.equal((await find("q=carl_j")).b.results.length, 1); // only because "carl" is the recipient's name
 assert.equal((await find("q=carl&facebook=nobody")).b.results.length, 1); // unknown params are ignored, not filters
-for (const k of Object.keys((await find("q=carl")).b)) assert.ok(["results", "count"].includes(k)); // no totals, cursors, ids
+for (const k of Object.keys((await find("q=carl")).b)) assert.ok(["results", "count", "more", "page"].includes(k)); // no totals or offsets
 // nothing readable in the index
 const terms = sql.prepare("SELECT h,kind,src FROM gift_terms").all();
 assert.ok(terms.length > 20 && terms.every((t) => /^[0-9a-f]{64}$/.test(t.h) && ["w", "p"].includes(t.kind) && ["n", "k"].includes(t.src)));
 assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM gift_keywords").get().n, 0); // v1 table is no longer written
 // at most 10 results, newest first, no matter how many match
 for (let i = 0; i < 12; i++) assert.equal((await call("POST", "/api/gifts", { name: `Zed${i} Many`, message: "m", design: "pink-box", category: "Friendship", delivery: "search", agree: true }, "", nextIp())).s, 201);
-r = await find("q=many"); assert.equal(r.b.results.length, 10); assert.equal(r.b.count, 10); assert.ok(!("total" in r.b) && !("next" in r.b));
+r = await find("q=many"); assert.equal(r.b.results.length, 10); assert.equal(r.b.count, 10); assert.ok(!("total" in r.b) && !("next" in r.b)); assert.equal(r.b.more, true);
+r = await find("q=many&page=1"); assert.equal(r.b.results.length, 2); assert.equal(r.b.more, false); // 12 gifts: 10 + 2
+assert.equal((await find("q=many&page=99")).b.page, 4); // pages are capped
 // blocked and closed gifts never appear
 const sRefC = carl.b.senderPath.split("/")[2], rRefC = carl.b.recipientPath.split("/")[2];
 const sRefJ = jose.b.senderPath.split("/")[2], rRefJ = jose.b.recipientPath.split("/")[2];
@@ -253,7 +259,7 @@ const hq = (qs) => raw("GET", "/api/search?" + qs, null, "", freshIp());
 const HANDLE_BITS = ["zelda.handle", "zelda_i", "zel.tok", "facebook.com", "instagram.com", "tiktok.com"];
 for (const qs of ["q=zelda&platform=facebook&handle=zelda.handle", "q=zelda&platform=facebook&handle=%40ZELDA.Handle", "q=zelda&platform=facebook&handle=" + encodeURIComponent("https://m.facebook.com/ZELDA.handle/"),
   "q=zel&platform=instagram&handle=zelda_i", "q=zelda&platform=tiktok&handle=" + encodeURIComponent("@zel.tok"), "q=zelda&platform=tiktok&handle=" + encodeURIComponent("https://www.tiktok.com/@zel.tok")]) {
-  r = await hq(qs); assert.equal(r.s, 200, qs); assert.equal(r.b.results.length, 1, qs); assert.deepEqual(r.b.results[0], { design: "pink-box" });
+  r = await hq(qs); assert.equal(r.s, 200, qs); assert.equal(r.b.results.length, 1, qs); assert.equal(r.b.results[0].design, "pink-box"); assert.equal(r.b.results[0].name, "Zelda Handle");
   for (const bit of HANDLE_BITS) assert.ok(!JSON.stringify(r.b).toLowerCase().includes(bit), `leak ${bit}`);
 }
 for (const qs of ["q=zelda&platform=facebook&handle=zelda.handl", "q=zelda&platform=facebook&handle=zelda", "q=zelda&platform=instagram&handle=zelda.handle", "q=zelda&platform=tiktok&handle=zelda_i",
@@ -265,7 +271,7 @@ assert.equal((await hq("q=zelda&platform=nope&handle=zelda.handle")).s, 400);
 assert.equal((await hq("q=zelda&handle=zelda.handle")).s, 400);
 assert.equal((await hq("q=zelda&platform=instagram&handle=" + encodeURIComponent("https://evil.test/x"))).s, 400);
 assert.equal((await hq("q=zelda&platform=facebook")).b.results.length, 1);                               // platform without a handle is ignored
-for (const k of Object.keys((await hq("q=zelda&platform=facebook&handle=zelda.handle")).b)) assert.ok(["results", "count"].includes(k));
+for (const k of Object.keys((await hq("q=zelda&platform=facebook&handle=zelda.handle")).b)) assert.ok(["results", "count", "more", "page"].includes(k));
 // only keyed hashes are stored: no handle, no URL, nothing readable
 const allSoc = sql.prepare("SELECT * FROM gift_socials").all();
 assert.equal(allSoc.length, 6); // 3 for Carl (earlier test) + 3 for Zelda
@@ -389,9 +395,9 @@ const pw1 = await reg("piauser", "Pia Wordsmith");
 const own = await reg("quinn_1", "Quinn Maybe");
 await raw("PATCH", "/api/me", { hobbies: "chess" }, own);
 const maybe = async (ck) => (await raw("GET", "/api/maybe", null, ck, freshIp()));
-r = await maybe(pw1); assert.equal(r.s, 200); assert.equal(r.b.items.length, 1); assert.deepEqual(Object.keys(r.b.items[0]).sort(), ["design", "key"]); assert.equal(r.b.items[0].design, "pink-box");
+r = await maybe(pw1); assert.equal(r.s, 200); assert.equal(r.b.items.length, 1); assert.deepEqual(Object.keys(r.b.items[0]).sort(), ["design", "key", "locked", "ref"]); assert.equal(r.b.items[0].design, "pink-box");
 assert.deepEqual(Object.keys(r.b), ["items"]); assert.match(r.b.items[0].key, /^[0-9a-f]{24}$/);
-const piaLeak = JSON.stringify(r.b).toLowerCase(); for (const bit of ["pia", "wordsmith", "birthday", "chess", "g_", pia.id.toLowerCase(), "sender", "message", "category"]) assert.ok(!piaLeak.includes(bit), `maybe leaked ${bit}`);
+const piaLeak = JSON.stringify(r.b).toLowerCase(); for (const bit of ["wordsmith", "birthday", "chess", "sender", "message", "category"]) assert.ok(!piaLeak.includes(bit), `maybe leaked ${bit}`);
 assert.equal((await raw("GET", "/api/maybe", null, "", freshIp())).s, 401);
 // whole words only, every name word must match
 for (const [name, want] of [["Pia Other", 0], ["Wordsmit", 0], ["Pi Wordsmith", 1], ["Wordsmith Pia", 1], ["Pia", 1], ["PIA wordsmith!", 1], ["Pi", 0], ["Pia Wordsmith Extra", 0]]) {
@@ -594,4 +600,93 @@ const x = await handleApi(new Request("https://t.test/api/auth/logout", { method
 r = await call("DELETE", "/api/me", { confirm: "DELETE" }); assert.equal(r.s, 200); assert.equal((await call("GET", "/api/me")).b.user, null);
 // ciphertext really is in the db
 const row = sql.prepare("SELECT message_enc FROM gifts LIMIT 1").get(); assert.match(row.message_enc, /^v1\./); assert.ok(!row.message_enc.includes("great"));
+
+// ======================================================================================
+// Round 3: search by any name word, "Message for (Name)", open from search/random, connected filter, song for all gifts, stories
+// ======================================================================================
+{
+  const sendG = async (body, ck = "") => { const rr = await raw("POST", "/api/gifts", { message: "hello there", design: "pink-box", category: "Friendship", delivery: "search", agree: true, ...body }, ck, freshIp()); assert.equal(rr.s, 201, JSON.stringify(rr.b)); return rr.b; };
+  const sq = (qs, ck = "") => raw("GET", "/api/search?" + qs, null, ck, freshIp());
+  await sendG({ name: "Aubrey", design: "heart-envelope" });
+  await sendG({ name: "Aubrey Shane Mabait", design: "pink-box" });
+  await sendG({ name: "Aubreyanna Cruz", design: "white-envelope" });
+  // "Aubrey" finds both the plain name and the long one; "Aubrey Mabait" still finds plain "Aubrey"; partial names appear too
+  r = await sq("q=Aubrey"); const names = r.b.results.map((x) => x.name).sort();
+  assert.deepEqual(names, ["Aubrey", "Aubrey Shane Mabait", "Aubreyanna Cruz"]);
+  r = await sq("q=" + encodeURIComponent("AUBREY mabait")); assert.equal(r.b.results[0].name, "Aubrey Shane Mabait"); // matches both words: first
+  assert.ok(r.b.results.some((x) => x.name === "Aubrey"));
+  r = await sq("q=aubr"); assert.equal(r.b.results.length, 3);
+  // cards (envelopes) and gifts (boxes) both show up, and nothing about the sender does
+  assert.ok(r.b.results.some((x) => x.design.endsWith("envelope")) && r.b.results.some((x) => x.design.endsWith("box")));
+  // a public gift without a password opens from the search result for anyone, no code
+  const pub = r.b.results.find((x) => x.name === "Aubrey Shane Mabait"); assert.equal(pub.locked, false);
+  r = await raw("POST", `/api/ref/${pub.ref}/open`, null, "", freshIp()); assert.equal(r.s, 200); assert.equal(r.b.message, "hello there");
+  // password gifts are findable (flagged locked) but only open after the right password, checked on the server
+  await sendG({ name: "Aubrey Locked", pwType: "Pet", pwHint: "Name of the dog", pwAnswer: "Biscuit", song: { id: "5bxb2SvQ2JJKpWHbfq5E1J", start: 45, end: 75, title: "Song" } });
+  r = await sq("q=locked"); const lk = r.b.results[0]; assert.equal(lk.locked, true); assert.equal(lk.name, "Aubrey Locked");
+  const dev = devOf(await raw("GET", `/api/ref/${lk.ref}/meta`, null, "", "41.0.0.1"));
+  r = await raw("GET", `/api/ref/${lk.ref}/meta`, null, dev, "41.0.0.1"); assert.equal(r.b.passwordRequired, true); assert.deepEqual(r.b.password, { type: "Pet", hint: "Name of the dog" });
+  assert.equal((await raw("POST", `/api/ref/${lk.ref}/open`, null, dev, "41.0.0.1")).s, 403);
+  r = await raw("POST", `/api/ref/${lk.ref}/unlock`, { answer: "wrong" }, dev, "41.0.0.1"); assert.equal(r.b.ok, false); assert.equal(r.b.attemptsLeft, 4);
+  assert.equal((await raw("POST", `/api/ref/${lk.ref}/open`, null, dev, "41.0.0.1")).s, 403);
+  r = await raw("POST", `/api/ref/${lk.ref}/unlock`, { answer: "biscuit!" }, dev, "41.0.0.1"); assert.equal(r.b.ok, true);
+  r = await raw("POST", `/api/ref/${lk.ref}/open`, null, dev, "41.0.0.1"); assert.equal(r.s, 200); assert.deepEqual(r.b.song, { id: "5bxb2SvQ2JJKpWHbfq5E1J", start: 45, end: 75, title: "Song" }); // song stored on a box gift too
+  // song rules are checked on the server for every design
+  for (const [song, label] of [[{ id: "5bxb2SvQ2JJKpWHbfq5E1J", start: 10, end: 5 }, "end before start"], [{ id: "5bxb2SvQ2JJKpWHbfq5E1J", start: 0, end: 61 }, "over a minute"], [{ id: "short", start: 0, end: 30 }, "bad id"], [{ id: "5bxb2SvQ2JJKpWHbfq5E1J", start: 0.5, end: 30 }, "fractions"]]) {
+    r = await raw("POST", "/api/gifts", { name: "Song Test", message: "m", design: "purple-box", category: "Friendship", delivery: "link", agree: true, song }, "", freshIp()); assert.equal(r.s, 400, label);
+  }
+  r = await raw("POST", "/api/gifts", { name: "Song Test", message: "m", design: "mystery-package", category: "Friendship", delivery: "link", agree: true, song: { id: "5bxb2SvQ2JJKpWHbfq5E1J", start: 90, end: 150 } }, "", freshIp()); assert.equal(r.s, 201);
+  // random: public gifts only, same rules
+  const seen = new Set(); for (let i = 0; i < 25; i++) { r = await raw("GET", "/api/random", null, "", freshIp()); assert.equal(r.s, 200); assert.deepEqual(Object.keys(r.b).sort(), ["design", "locked", "ref"]); seen.add(r.b.locked); if (!r.b.locked) assert.equal((await raw("POST", `/api/ref/${r.b.ref}/open`, null, "", freshIp())).s, 200); else assert.equal((await raw("POST", `/api/ref/${r.b.ref}/open`, null, "", freshIp())).s, 403); }
+  // "connected" filter: needs a login; only gifts addressed to this account (nickname words, or a social handle on its profile)
+  assert.equal((await sq("q=aubrey&connected=1")).s, 401);
+  const aub = await reg("aubreyuser", "Aubrey Shane Mabait");
+  r = await sq("q=aubrey&connected=1", aub); assert.equal(r.s, 200); assert.deepEqual(r.b.results.map((x) => x.name), ["Aubrey Shane Mabait"]); // plain "Aubrey" is a different person: hidden
+  assert.equal((await sq("q=aubrey", aub)).b.results.length >= 4, true); // no filter: everything
+  await raw("PATCH", "/api/me", { instagram: "https://instagram.com/aubrey.m" }, aub);
+  await sendG({ name: "Aubrey", instagram: "https://instagram.com/Aubrey.M", design: "rose-letter" });
+  r = await sq("q=aubrey&connected=1", aub); assert.deepEqual(r.b.results.map((x) => x.name).sort(), ["Aubrey", "Aubrey Shane Mabait"]); // the handle ties this "Aubrey" to the account
+  const solo = await reg("loneuser01", "Lonely Person"); assert.equal((await sq("q=aubrey&connected=1", solo)).b.results.length, 0);
+
+  // ---------- stories ----------
+  const author = await reg("storyauthor", "Story Author1"), reader = await reg("storyreader", "Story Reader1");
+  const pagesOk = ["Once upon a time there was a quiet town.", "Every night the lamps flickered on, one by one.", "The end."];
+  assert.equal((await raw("POST", "/api/stories", { title: "T", pages: pagesOk }, "", freshIp())).s, 401);
+  for (const [body, label] of [[{ title: "", pages: pagesOk }, "no title"], [{ title: "T", pages: [] }, "no pages"], [{ title: "T", pages: ["ok", "  "] }, "empty page"], [{ title: "T", pages: ["x".repeat(801)] }, "page too long"], [{ title: "T", pages: Array(31).fill("page") }, "31 pages"], [{ title: "T", pages: ["see www.example.com"] }, "link"], [{ title: "T".repeat(81), pages: ["ok"] }, "title too long"], [{ title: "T", pages: "nope" }, "not an array"]])
+    assert.equal((await raw("POST", "/api/stories", body, author, freshIp())).s, 400, label);
+  r = await raw("POST", "/api/stories", { title: "The Quiet Town", pages: pagesOk }, author, freshIp()); assert.equal(r.s, 201, JSON.stringify(r.b)); const stId = r.b.id; assert.match(stId, /^st_/);
+  r = await raw("POST", "/api/stories", { title: "Max", pages: Array(30).fill("y".repeat(800)).map((x, i) => x.slice(0, 700) + "\n".repeat(100)) }, author, freshIp()); assert.equal(r.s, 201, JSON.stringify(r.b)); // 30 pages x 800 chars, newlines included
+  r = await raw("GET", `/api/stories/${stId}`, null, "", freshIp()); assert.equal(r.s, 200); assert.deepEqual(r.b.item.pages, pagesOk); assert.equal(r.b.item.title, "The Quiet Town"); assert.equal(r.b.item.author.username, "storyauthor"); assert.equal(r.b.item.mine, false);
+  assert.ok(!JSON.stringify(r.b).includes("u_")); // no user ids
+  r = await raw("GET", "/api/stories", null, author, freshIp()); assert.equal(r.b.items.length, 2); assert.equal(r.b.items[1].id, stId); assert.equal(r.b.items.find((x) => x.id === stId).mine, true);
+  // hearts and comments
+  assert.equal((await raw("POST", `/api/stories/${stId}/heart`, null, "", freshIp())).s, 401);
+  r = await raw("POST", `/api/stories/${stId}/heart`, null, reader, freshIp()); assert.deepEqual([r.b.hearted, r.b.hearts], [true, 1]);
+  r = await raw("POST", `/api/stories/${stId}/heart`, null, reader, freshIp()); assert.deepEqual([r.b.hearted, r.b.hearts], [false, 0]);
+  await raw("POST", `/api/stories/${stId}/heart`, null, reader, freshIp());
+  assert.equal((await raw("POST", `/api/stories/${stId}/comments`, { text: "call 09171234567" }, reader, freshIp())).s, 400);
+  r = await raw("POST", `/api/stories/${stId}/comments`, { text: "Lovely." }, reader, freshIp()); assert.equal(r.s, 201); const cid = r.b.id;
+  r = await raw("GET", `/api/stories/${stId}/comments`, null, author, freshIp()); assert.equal(r.b.items.length, 1); assert.equal(r.b.items[0].canDelete, true);
+  r = await raw("GET", `/api/stories/${stId}`, null, reader, freshIp()); assert.deepEqual([r.b.item.hearts, r.b.item.comments, r.b.item.hearted], [1, 1, true]);
+  assert.equal((await raw("DELETE", `/api/stories/${stId}/comments/${cid}`, null, "", freshIp())).s, 401);
+  // reports: 3 different people hide a story
+  const reps = [await reg("reporter001", "Reporter One1"), await reg("reporter002", "Reporter Two2"), await reg("reporter003", "Reporter Three")];
+  for (const rp of reps) assert.equal((await raw("POST", `/api/stories/${stId}/report`, { reason: "Other" }, rp, freshIp())).s, 201);
+  assert.equal((await raw("GET", `/api/stories/${stId}`, null, "", freshIp())).s, 404);
+  assert.ok(!(await raw("GET", "/api/stories", null, "", freshIp())).b.items.some((x) => x.id === stId));
+  // delete: only the author, and everything under it goes
+  r = await raw("POST", "/api/stories", { title: "Delete me", pages: ["one", "two"] }, author, freshIp()); const del = r.b.id;
+  assert.equal((await raw("DELETE", `/api/stories/${del}`, null, reader, freshIp())).s, 403);
+  assert.equal((await raw("DELETE", `/api/stories/${del}`, null, author, freshIp())).s, 200);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM story_pages WHERE story_id = ?").get(del).n, 0);
+  // paging: newest first, `next` continues the list
+  for (let i = 0; i < 7; i++) { await raw("POST", "/api/stories", { title: `Pager ${i}`, pages: ["a page"] }, await reg("pager" + i + "user", "Pager Person " + i), freshIp()); }
+  r = await raw("GET", "/api/stories", null, "", freshIp()); assert.equal(r.b.items.length, 6); assert.ok(r.b.next);
+  const r2 = await raw("GET", "/api/stories?before=" + r.b.next, null, "", freshIp()); assert.ok(r2.b.items.length >= 1); assert.ok(!r2.b.items.some((x) => r.b.items.some((y) => y.id === x.id)));
+  // deleting an account removes its stories
+  const gone = await reg("gonestory01", "Gone Storyteller"); await raw("POST", "/api/stories", { title: "Soon gone", pages: ["bye"] }, gone, freshIp());
+  assert.equal((await raw("DELETE", "/api/me", { confirm: "DELETE" }, gone, freshIp())).s, 200);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM stories WHERE title = 'Soon gone'").get().n, 0);
+}
+
 console.log("API OK");
