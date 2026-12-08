@@ -3,7 +3,7 @@ import { clipProgress, clipStep, msUntilEnd, needSeekOnPlay } from "../lib/clip"
 import { fmtTime } from "../lib/validate";
 import { MusicIcon, PauseIcon, PlayIcon } from "./icons";
 
-export type SongClip = { id: string; start: number; end: number; title: string };
+export type SongClip = { id: string; start: number; end: number; title: string; cover?: string };
 
 type PlaybackData = { position: number; isPaused: boolean; duration: number };
 type Controller = { play(): void; pause(): void; restart?(): void; seek(s: number): void; destroy(): void; addListener(ev: string, cb: (e: { data: PlaybackData }) => void): void };
@@ -45,6 +45,7 @@ function useClip(song: SongClip, autoPlay: boolean) {
   const started = useRef(false);
   const endTimer = useRef(0);
   const hardStop = useRef(0);
+  const seekTimers = useRef<number[]>([]);
   const beginRef = useRef<(c: Controller) => void>(() => undefined);
   const stopRef = useRef<() => void>(() => undefined);
   const [gen, setGen] = useState(0); // bumped when a clip ends: that destroys the player and builds a fresh one
@@ -53,6 +54,7 @@ function useClip(song: SongClip, autoPlay: boolean) {
   const [ready, setReady] = useState(false);
   const [blocked, setBlocked] = useState(false);
   const [preview, setPreview] = useState(false);
+  const preferPreview = useRef(false); // Spotify is giving a 30 s preview: positions don't match the song, so don't keep jumping around
   const [dbg, setDbg] = useState("");
   const debug = typeof window !== "undefined" && /songdebug/.test(window.location.search);
   useEffect(() => {
@@ -80,6 +82,12 @@ function useClip(song: SongClip, autoPlay: boolean) {
           try { c.restart?.(); } catch { /* not supported: play() below still works */ }
         } else armHard(msUntilEnd(clip, lastPos.current ?? song.start));
         c.play();
+        // Spotify can be slow to report positions (or skip reports while the page is in the background). Don't wait for them:
+        // while we still haven't seen playback near the start, tell it to jump to the start a few more times.
+        seekTimers.current.forEach((t) => window.clearTimeout(t));
+        seekTimers.current = needSeek.current ? [700, 1600, 3000, 5000].map((ms) => window.setTimeout(() => {
+          if (!off && needSeek.current && !preferPreview.current) { try { c.seek(song.start); } catch { /* ignore */ } }
+        }, ms)) : [];
       } catch { setBlocked(true); }
     };
     beginRef.current = begin;
@@ -95,6 +103,7 @@ function useClip(song: SongClip, autoPlay: boolean) {
           const step = clipStep(clip, { needSeek: needSeek.current }, ev);
           note(`${ev.paused ? "paused" : "playing"} ${ev.position.toFixed(1)}s of ${ev.duration.toFixed(0)}s | clip ${song.start}-${song.end} | ${step.action}${step.preview ? " | PREVIEW" : ""}`);
           needSeek.current = step.needSeek;
+          preferPreview.current = step.preview && song.start >= ev.duration - 1;
           setPreview(step.preview);
           if (ev.paused) { setPlaying(false); if (ev.position >= song.start && ev.position < song.end) lastPos.current = ev.position; return; } // (the backup timer keeps running: Spotify sends pauses while loading)
           started.current = true; setBlocked(false);
@@ -119,6 +128,7 @@ function useClip(song: SongClip, autoPlay: boolean) {
     }).catch(() => { if (autoPlay) setBlocked(true); });
     return () => {
       off = true; window.clearTimeout(endTimer.current); window.clearTimeout(hardStop.current);
+      seekTimers.current.forEach((t) => window.clearTimeout(t)); seekTimers.current = [];
       try { ctl.current?.destroy(); } catch { /* already gone */ }
       ctl.current = null; el.remove(); // removing the player's frame ends any sound it was making
     };
@@ -143,6 +153,8 @@ const WAVE = "M0 12 Q4 2 8 12 T16 12 T24 12 T32 12 T40 12 T48 12 T56 12 T64 12 T
 export default function SongBar({ song, className = "", autoPlay = false }: { song: SongClip; className?: string; autoPlay?: boolean }) {
   const { host, ready, playing, pos, toggle, blocked, preview, dbg } = useClip(song, autoPlay);
   const frac = clipProgress(song, pos);
+  const cover = song.cover;
+  const [coverBad, setCoverBad] = useState(false);
   return (
     <div className={`w-full ${className}`}>
       {blocked && !playing && (
@@ -158,7 +170,12 @@ export default function SongBar({ song, className = "", autoPlay = false }: { so
       </div>
       <div className="rounded-full border-2 border-blush-300 bg-gradient-to-r from-blush-100 via-blush-50 to-lilac-100 p-1.5 shadow-md shadow-blush-300/30">
         <div className="flex items-center gap-2">
-          <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl border-2 border-blush-300 bg-blush-100 text-blush-500"><MusicIcon className="h-6 w-6" /></span>
+          {/* The song's own cover picture (from Spotify) sits where the plain note icon used to be. */}
+          <span className="grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-2xl border-2 border-blush-300 bg-blush-100 text-blush-500">
+            {cover && !coverBad
+              ? <img src={cover} alt="" draggable={false} referrerPolicy="no-referrer" onError={() => setCoverBad(true)} className="h-full w-full object-cover" />
+              : <MusicIcon className="h-6 w-6" />}
+          </span>
           <div className="min-w-0 flex-1">
             <p className="truncate text-xs font-bold text-ink/80">{song.title || "Our song"}</p>
             <svg viewBox="0 0 96 24" preserveAspectRatio="none" className="mt-0.5 h-5 w-full text-blush-500" aria-hidden="true">

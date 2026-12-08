@@ -1,12 +1,12 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { GiftArt, type DesignId } from "../components/gifts";
 import LetterWithSong from "../components/Letter";
 import { spotifyApi, type SongClip } from "../components/Song";
 import Unwrap from "../components/Unwrap";
-import { ChatIcon, LockIcon, SmileIcon } from "../components/icons";
+import { BackIcon, ChatIcon, LockIcon, SmileIcon } from "../components/icons";
 import { Button, Card, HeartIcon, Sparkle, TextField } from "../components/ui";
-import { api, ApiError, useLoad } from "../lib/api";
-import { navigate } from "../lib/router";
+import { api, ApiError, useLoad, useSession } from "../lib/api";
+import { navigate, openedInApp, useSearch } from "../lib/router";
 
 const reactions = ["❤️", "😊", "🥹", "😳", "🎉"];
 type Phase = "closed" | "opening" | "open";
@@ -16,7 +16,21 @@ type Meta = {
 };
 type Opened = { title: string; message: string; hint: string; category: string; design: DesignId; song: SongClip | null };
 
+/** A gift opened from inside the website (inbox, search...) has a back button. A gift opened from a shared link does not. */
 export default function Gift({ giftRef }: { giftRef: string }) {
+  const inApp = openedInApp();
+  return (
+    <>
+      {inApp && (
+        <button type="button" aria-label="Back" onClick={() => (window.history.length > 1 ? window.history.back() : navigate("/"))}
+          className="press fixed left-2 top-2 z-30 grid h-11 w-11 place-items-center rounded-full bg-white/85 text-blush-700 shadow-md backdrop-blur hover:bg-blush-100"><BackIcon /></button>
+      )}
+      <GiftPage giftRef={giftRef} inApp={inApp} />
+    </>
+  );
+}
+
+function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
   const base = `/api/ref/${encodeURIComponent(giftRef)}`;
   const meta = useLoad<Meta>(`${base}/meta`);
   const [phase, setPhase] = useState<Phase>("closed");
@@ -27,6 +41,23 @@ export default function Gift({ giftRef }: { giftRef: string }) {
   const [content, setContent] = useState<Opened | null>(null);
   const [unlocked, setUnlocked] = useState(false);
   const [lockedNow, setLockedNow] = useState(false);
+  const { me, loaded } = useSession();
+  const want = new URLSearchParams(useSearch()).get("do"); // set when someone comes back from logging in: what they tapped before
+  const autoDone = useRef(false);
+  const pendingPanel = useRef<"" | "guess" | "react">("");
+
+  /** Messages, guesses and reactions need an account. Guests are sent to log in / register and then come back to what they tapped. */
+  const needLogin = (what: "reply" | "guess" | "react") => {
+    const q = new URLSearchParams({ next: `/gift/${giftRef}?do=${what}` });
+    if (inApp) q.set("app", "1");
+    navigate(`/login?${q.toString()}`);
+  };
+  const tap = (what: "reply" | "guess" | "react") => {
+    if (!loaded) return;
+    if (!me) return needLogin(what);
+    if (what === "reply") navigate(`/chat/${giftRef}`);
+    else setPanel(panel === what ? "" : what);
+  };
 
   useEffect(() => {
     if (meta.data?.role === "sender") navigate(`/chat/${giftRef}`);
@@ -51,8 +82,26 @@ export default function Gift({ giftRef }: { giftRef: string }) {
   const post = async (body: { text: string; kind: "guess" | "reaction" }, done: string) => {
     setErr("");
     try { await api(`${base}/messages`, { method: "POST", body }); setMsg(done); setPanel(""); setGuess(""); }
-    catch (e) { setErr(e instanceof ApiError ? e.message : "Couldn't send that."); }
+    catch (e) {
+      if (e instanceof ApiError && e.status === 401) { needLogin(body.kind); return; }
+      setErr(e instanceof ApiError ? e.message : "Couldn't send that.");
+    }
   };
+
+  // Back from logging in: open the gift again and carry on with the button that was tapped.
+  useEffect(() => {
+    if (!want || !loaded || !me || autoDone.current || !meta.data || meta.data.role !== "recipient") return;
+    if (lockedNow || meta.data.locked || (meta.data.passwordRequired && !unlocked && !!meta.data.password)) return;
+    autoDone.current = true;
+    navigate(`/gift/${giftRef}`, { replace: true, inApp });
+    if (want === "reply") { navigate(`/chat/${giftRef}`, { replace: true, inApp }); return; }
+    pendingPanel.current = want === "guess" || want === "react" ? want : "";
+    void openIt();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [want, loaded, me, meta.data, unlocked, lockedNow]);
+  useEffect(() => {
+    if (phase === "open" && pendingPanel.current) { setPanel(pendingPanel.current); pendingPanel.current = ""; }
+  }, [phase]);
 
   if (meta.loading)
     return <p className="px-4 py-20 text-center text-ink/70">Loading…</p>;
@@ -80,7 +129,7 @@ export default function Gift({ giftRef }: { giftRef: string }) {
   return (
     <>
       {!showLetter && (
-        <div className="relative mx-auto grid min-h-[70dvh] max-w-md place-items-center overflow-hidden px-4 py-10 text-center">
+        <div className={`relative mx-auto grid min-h-[70dvh] max-w-md place-items-center overflow-hidden px-4 pb-10 text-center ${inApp ? "pt-16" : "pt-10"}`}>
           <div>
             <Sparkle className="mx-auto h-6 w-6 text-amber-300" />
             <h1 className="mt-2 font-display text-3xl text-blush-700">A secret for you</h1>
@@ -104,35 +153,39 @@ export default function Gift({ giftRef }: { giftRef: string }) {
           from the opening tap keeps playing. */}
       {content && (
         <div inert={!showLetter} aria-hidden={!showLetter}
-          className={showLetter ? "relative mx-auto max-w-xl overflow-hidden px-4 py-10" : "pointer-events-none fixed -left-[9999px] top-0 w-[360px] opacity-0"}>
+          className={showLetter ? `relative mx-auto max-w-xl overflow-hidden px-4 pb-6 ${inApp ? "pt-14" : "pt-4"}` : "pointer-events-none fixed -left-[9999px] top-0 w-[360px] opacity-0"}>
           {showLetter && <Hearts />}
-          <div className={showLetter ? "a-letter" : ""}><LetterWithSong data={content} song={content.song} autoPlay /></div>
-
-          {/* Clean page: just the gift and its message. Replying opens the full site. */}
-          <div className="mt-6 flex justify-center gap-3">
-            <button type="button" onClick={() => navigate(`/chat/${giftRef}`)} aria-label="Reply" className="press grid h-14 w-14 place-items-center rounded-full bg-blush-500 text-white shadow-lg shadow-blush-500/30"><ChatIcon className="h-7 w-7" /></button>
-            <button type="button" onClick={() => setPanel(panel === "guess" ? "" : "guess")} aria-expanded={panel === "guess"} aria-label="Guess who" className="press grid h-14 w-14 place-items-center rounded-full border-2 border-blush-300 bg-white text-2xl font-bold text-blush-700">?</button>
-            <button type="button" onClick={() => setPanel(panel === "react" ? "" : "react")} aria-expanded={panel === "react"} aria-label="React" className="press grid h-14 w-14 place-items-center rounded-full border-2 border-blush-300 bg-white text-blush-700"><SmileIcon className="h-7 w-7" /></button>
+          <div className={showLetter ? "a-letter" : ""}>
+            <LetterWithSong data={content} song={content.song} autoPlay fit actions={(
+              // Buttons (and the guess / reaction boxes they open) sit right under the letter, so nobody has to scroll to find them.
+              <>
+              <div className="flex justify-center gap-3">
+                <button type="button" onClick={() => tap("reply")} aria-label="Reply" className="press grid h-14 w-14 place-items-center rounded-full bg-blush-500 text-white shadow-lg shadow-blush-500/30"><ChatIcon className="h-7 w-7" /></button>
+                <button type="button" onClick={() => tap("guess")} aria-expanded={panel === "guess"} aria-label="Guess who" className="press grid h-14 w-14 place-items-center rounded-full border-2 border-blush-300 bg-white text-2xl font-bold text-blush-700">?</button>
+                <button type="button" onClick={() => tap("react")} aria-expanded={panel === "react"} aria-label="React" className="press grid h-14 w-14 place-items-center rounded-full border-2 border-blush-300 bg-white text-blush-700"><SmileIcon className="h-7 w-7" /></button>
+              </div>
+                {panel === "guess" && (
+                  <Card className="mt-4">
+                    <TextField label="Who is it?" value={guess} onChange={(e) => setGuess(e.target.value)} maxLength={60} />
+                    <Button className="mt-3" disabled={!guess.trim()} onClick={() => post({ text: guess.trim(), kind: "guess" }, `Your guess "${guess.trim()}" was sent.`)}>Send</Button>
+                  </Card>
+                )}
+                {panel === "react" && (
+                  <Card className="mt-4">
+                    <div className="flex justify-center gap-2">
+                      {reactions.map((r) => (
+                        <button key={r} type="button" aria-label={`React ${r}`} className="grid h-12 w-12 place-items-center rounded-full text-2xl hover:bg-blush-100 focus-visible:outline-2 focus-visible:outline-blush-700"
+                          onClick={() => post({ text: r, kind: "reaction" }, `Reaction ${r} sent.`)}>{r}</button>
+                      ))}
+                    </div>
+                  </Card>
+                )}
+                {err && <p role="alert" className="mt-4 text-center text-sm font-medium text-red-700">{err}</p>}
+                {msg && <p role="status" className="mt-4 text-center text-sm text-blush-700">{msg}</p>}
+              </>
+            )} />
           </div>
 
-          {panel === "guess" && (
-            <Card className="mt-4">
-              <TextField label="Who is it?" value={guess} onChange={(e) => setGuess(e.target.value)} maxLength={60} />
-              <Button className="mt-3" disabled={!guess.trim()} onClick={() => post({ text: guess.trim(), kind: "guess" }, `Your guess "${guess.trim()}" was sent.`)}>Send</Button>
-            </Card>
-          )}
-          {panel === "react" && (
-            <Card className="mt-4">
-              <div className="flex justify-center gap-2">
-                {reactions.map((r) => (
-                  <button key={r} type="button" aria-label={`React ${r}`} className="grid h-12 w-12 place-items-center rounded-full text-2xl hover:bg-blush-100 focus-visible:outline-2 focus-visible:outline-blush-700"
-                    onClick={() => post({ text: r, kind: "reaction" }, `Reaction ${r} sent.`)}>{r}</button>
-                ))}
-              </div>
-            </Card>
-          )}
-          {err && <p role="alert" className="mt-4 text-center text-sm font-medium text-red-700">{err}</p>}
-          {msg && <p role="status" className="mt-4 text-center text-sm text-blush-700">{msg}</p>}
         </div>
       )}
     </>

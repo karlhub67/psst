@@ -43,8 +43,11 @@ assert.equal((await call("GET", `/api/ref/c.${cRef.split(".")[1]}.${cRef.split("
 r = await call("POST", `/api/ref/${cRef}/open`); assert.equal(r.b.message, "You are great");
 assert.equal((await call("POST", `/api/ref/${sRef}/open`)).s, 403);
 assert.equal((await call("GET", `/api/ref/r_bogus/meta`)).s, 404);
+assert.equal((await call("POST", `/api/ref/${rRef}/messages`, { text: "thanks!" })).s, 401); // guests can't message
+cookie = miaCookie; // log in first
 assert.equal((await call("POST", `/api/ref/${rRef}/messages`, { text: "thanks!" })).s, 201);
 assert.equal((await call("POST", `/api/ref/${rRef}/messages`, { text: "my guess", kind: "guess" })).s, 201);
+cookie = ""; // back to the guest
 assert.equal((await call("POST", `/api/ref/${sRef}/messages`, { text: "hi back" })).s, 201);
 assert.equal((await call("POST", `/api/ref/${sRef}/messages`, { text: "x", kind: "guess" })).s, 400);
 r = await call("GET", `/api/ref/${sRef}/thread`); assert.equal(r.b.messages.length, 3); assert.equal(r.b.messages[2].from, "me"); assert.equal(r.b.messages[0].from, "them"); assert.equal(r.b.partner, "User001");
@@ -339,8 +342,8 @@ const D2 = devOf(await raw("GET", `/api/ref/${piaRef}/meta`, null, "", "20.0.5.1
 r = await raw("POST", `/api/ref/${piaRef}/unlock`, { answer: "  01/09/2000 " }, D2, "20.0.5.2"); assert.equal(r.s, 200); assert.equal(r.b.ok, true);
 r = await raw("GET", `/api/ref/${piaRef}/meta`, null, D2, "20.0.5.3"); assert.equal(r.b.passwordRequired, false); assert.equal(r.b.category, "Friendship");
 r = await raw("POST", `/api/ref/${piaRef}/open`, null, D2, "20.0.5.4"); assert.equal(r.s, 200); assert.equal(r.b.message, "secret words".replace("secret words", "Happy birthday Pia"));
-assert.equal((await raw("POST", `/api/ref/${piaRef}/messages`, { text: "thanks!" }, D2, "20.0.5.5")).s, 201);
-assert.equal((await raw("GET", `/api/ref/${piaRef}/thread`, null, D2, "20.0.5.6")).b.messages.length, 1);
+assert.equal((await raw("POST", `/api/ref/${piaRef}/messages`, { text: "thanks!" }, D2, "20.0.5.5")).s, 401); // a guest can't message (needs an account)
+assert.equal((await raw("GET", `/api/ref/${piaRef}/thread`, null, D2, "20.0.5.6")).b.messages.length, 0);
 assert.equal((await raw("GET", `/api/ref/${piaRef}/thread`, null, D1, "20.0.5.7")).s, 423);   // the locked device still can't read the thread
 assert.equal((await raw("GET", `/api/ref/${piaRef}/thread`, null, "", "20.0.5.8")).s, 403);   // nor can someone with just the link
 // every date spelling works, and text answers ignore case/spaces/punctuation

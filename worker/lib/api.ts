@@ -360,6 +360,17 @@ async function identOf(_env: Env, req: Request, user: UserRow | null, create: bo
 }
 const getAttempt = (env: Env, giftId: string, who: string) =>
   env.DB.prepare("SELECT fails,locked,unlocked FROM gift_attempts WHERE gift_id=? AND who=?").bind(giftId, who).first<Attempt>();
+/** A guest who unlocked a card and then logs in (for example to send a message) keeps it unlocked: no second password prompt. */
+async function adoptDeviceUnlock(env: Env, req: Request, user: UserRow, giftId: string): Promise<void> {
+  const mine = await getAttempt(env, giftId, `u:${user.id}`);
+  if (mine?.unlocked || mine?.locked) return;
+  const dev = cookieOf(req, DEVICE_COOKIE);
+  if (dev.length < 20 || dev.length > 80) return;
+  const d = await getAttempt(env, giftId, "d:" + (await sha256Hex("device:" + dev)).slice(0, 32));
+  if (!d?.unlocked) return;
+  await env.DB.prepare("INSERT INTO gift_attempts(gift_id,who,fails,locked,unlocked,updated_at) VALUES(?,?,0,0,1,?) ON CONFLICT(gift_id,who) DO UPDATE SET unlocked = 1, updated_at = excluded.updated_at")
+    .bind(giftId, `u:${user.id}`, Date.now()).run();
+}
 /** The answer is first keyed with a server secret, so a leaked database alone can't be used to guess short answers offline. */
 const pwKey = (env: Env, giftId: string, normalized: string) => hmacHex(env.SESSION_SECRET, `card-pw:${giftId}:${normalized}`);
 
@@ -563,7 +574,7 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       if (hasPw && !pwNorm) throw bad("The password answer needs at least one letter or number.");
 
       // Optional song clip: a Spotify track id plus a start and end in seconds. The clip may be at most 60 seconds long.
-      let song: { id: string; start: number; end: number; title: string } | null = null;
+      let song: { id: string; start: number; end: number; title: string; cover?: string } | null = null;
       if (b.song !== undefined && b.song !== null) {
         const sg = b.song as Record<string, unknown>;
         const sid = typeof sg.id === "string" ? sg.id : "";
@@ -573,7 +584,10 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         if (end - start > MAX_SONG_SECONDS) throw bad("The song clip can be at most 1 minute.");
         // eslint-disable-next-line no-control-regex
         const stitle = (typeof sg.title === "string" ? sg.title : "").replace(/[\u0000-\u001f\u007f<>]/g, "").trim().slice(0, 80);
-        song = { id: sid, start, end, title: stitle };
+        // The cover picture comes from Spotify's own image host only (the page shows it in the song card).
+        const cv = typeof sg.cover === "string" ? sg.cover.trim() : "";
+        const cover = /^https:\/\/(?:[a-z0-9-]+\.)*(?:scdn\.co|spotifycdn\.com)\/image\/[A-Za-z0-9]{20,64}$/.test(cv) ? cv : "";
+        song = { id: sid, start, end, title: stitle, ...(cover ? { cover } : {}) };
       }
 
       let recipientId: string | null = null;
@@ -628,6 +642,8 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       if (!hit) throw new HttpError(404, "That gift isn't available. Check the link.");
       const { gift, role } = hit;
       await rateLimit(env, req, "ref", 240, 60);
+
+      if (role === "recipient" && gift.pw_hash && user) await adoptDeviceUnlock(env, req, user, gift.id);
 
       // A card with a password: the link alone is not enough. Everything except looking at the password screen
       // (meta), trying the password (unlock) and reporting needs this receiver to have unlocked it.
@@ -711,6 +727,8 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
 
       if (action === "messages" && method === "POST" && !midRaw) {
         await rateLimit(env, req, "msg", 40, 60);
+        // Writing to the sender (a guess, a reaction or a reply) needs an account.
+        if (role === "recipient" && !user) throw new HttpError(401, "Log in or register to send a message.");
         if (gift.closed) throw new HttpError(409, "This conversation is closed.");
         if (role === "recipient" && gift.status !== "opened") throw new HttpError(409, "Open the gift first.");
         const b = await readJson(req);

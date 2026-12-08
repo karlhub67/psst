@@ -5,14 +5,14 @@ import { MusicIcon } from "./icons";
 import { TextField } from "./ui";
 
 /** The song fields of a gift or card form. Same fields, same rules and same player for every design. */
-export type SongFields = { songUrl: string; songStart: string; songEnd: string; songTitle: string };
-export const emptySong: SongFields = { songUrl: "", songStart: "0:00", songEnd: "0:30", songTitle: "" };
+export type SongFields = { songUrl: string; songStart: string; songEnd: string; songTitle: string; songCover: string };
+export const emptySong: SongFields = { songUrl: "", songStart: "0:00", songEnd: "0:30", songTitle: "", songCover: "" };
 
 /** The clip to send and play, or null when there is no song or the fields aren't valid yet. */
 export function clipOf(f: SongFields): SongClip | null {
   const id = spotifyId(f.songUrl);
   if (!id || songError(f.songUrl, f.songStart, f.songEnd)) return null;
-  return { id, start: parseTime(f.songStart), end: parseTime(f.songEnd), title: f.songTitle };
+  return { id, start: parseTime(f.songStart), end: parseTime(f.songEnd), title: f.songTitle, ...(f.songCover ? { cover: f.songCover } : {}) };
 }
 
 function TimeField({ label, name, value, onChange }: { label: string; name: string; value: string; onChange: (v: string) => void }) {
@@ -39,7 +39,13 @@ export default function SongSection({ value: f, onChange, error }: { value: Song
     let off = false;
     fetch(`https://open.spotify.com/oembed?url=${encodeURIComponent("https://open.spotify.com/track/" + sid)}`)
       .then((x) => x.json())
-      .then((j: { title?: unknown }) => { if (!off && typeof j.title === "string") onChange({ songTitle: (j.title as string).slice(0, 80) }); })
+      .then((j: { title?: unknown; thumbnail_url?: unknown }) => {
+        if (off) return;
+        const patch: Partial<SongFields> = {};
+        if (typeof j.title === "string") patch.songTitle = j.title.slice(0, 80);
+        patch.songCover = typeof j.thumbnail_url === "string" && j.thumbnail_url.length <= 300 ? j.thumbnail_url : "";
+        onChange(patch);
+      })
       .catch(() => undefined);
     return () => { off = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
