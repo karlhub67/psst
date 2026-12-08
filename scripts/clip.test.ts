@@ -1,6 +1,6 @@
 // Run: node --experimental-strip-types --no-warnings src/lib/clip.test.ts   (Node 22.6+)
 import assert from "node:assert/strict";
-import { clipProgress, clipStep, msUntilEnd, needSeekOnPlay, type Clip, type ClipState } from "./clip.ts";
+import { clipProgress, clipStep, msUntilEnd, needSeekOnPlay, type Clip, type ClipState } from "../src/lib/clip.ts";
 
 const ev = (position: number, paused = false, duration = 210) => ({ position, paused, duration });
 
