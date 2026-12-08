@@ -6,7 +6,7 @@ import { shareOrCopy } from "../lib/share";
 import Avatar from "./Avatar";
 import { Comments, REASONS } from "./Feed";
 import { ArrowUpIcon, BookIcon, CommentIcon, FlagIcon, HeartOutlineIcon, ShareIcon, TrashIcon } from "./icons";
-import StoryPager from "./StoryPager";
+import StoryPager, { useSwipe, type PagerHandle } from "./StoryPager";
 import { Button, HeartIcon, Modal } from "./ui";
 
 export type Story = {
@@ -24,7 +24,7 @@ function CommentsSheet({ storyId, onCount, onClose }: { storyId: string; onCount
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   return (
-    <div className="a-fade fixed inset-0 z-50 bg-ink/40" onClick={onClose}>
+    <div data-noswipe className="a-fade fixed inset-0 z-50 bg-ink/40" onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-label="Comments" onClick={(e) => e.stopPropagation()} style={{ bottom: inset }}
         className="a-sheet absolute inset-x-0 mx-auto flex max-h-[72dvh] w-full max-w-xl flex-col rounded-t-3xl bg-white shadow-2xl">
         <div className="flex shrink-0 items-center justify-between px-5 pb-1 pt-4">
@@ -48,6 +48,9 @@ function StoryView({ story, first, onDeleted }: { story: Story; first: boolean; 
   const [modal, setModal] = useState<"" | "report" | "delete">("");
   const [note, setNote] = useState("");
   const toast = (t: string) => { setNote(t); window.setTimeout(() => setNote(""), 2200); };
+  // Swiping sideways anywhere on the story (not only on the paper) turns the page; tapping the left or right side does too.
+  const pager = useRef<PagerHandle>(null);
+  const swipe = useSwipe((d) => pager.current?.go(d));
 
   const heart = async () => {
     if (!me) return navigate("/login");
@@ -66,7 +69,8 @@ function StoryView({ story, first, onDeleted }: { story: Story; first: boolean; 
 
   const btn = "press grid h-12 w-12 place-items-center rounded-full border border-blush-100 bg-white/95 text-ink/70 shadow-md shadow-blush-300/30";
   return (
-    <section className="relative h-full snap-start snap-always" aria-label={`Story: ${story.title}`}>
+    <>
+    <section {...swipe} className="relative h-full snap-start snap-always select-none [touch-action:pan-y]" aria-label={`Story: ${story.title}`}>
       <div className="absolute inset-0 flex flex-col px-3 pb-28 pt-2">
         <div className="flex shrink-0 items-start gap-2 pb-2">
           <Avatar seed={story.author.username} className="mt-0.5 h-10 w-10" />
@@ -78,7 +82,7 @@ function StoryView({ story, first, onDeleted }: { story: Story; first: boolean; 
             ? <button type="button" onClick={() => setModal("delete")} aria-label="Delete story" className="press grid h-10 w-10 shrink-0 place-items-center rounded-full text-ink/40 hover:text-red-700"><TrashIcon className="h-5 w-5" /></button>
             : me && <button type="button" onClick={() => setModal("report")} aria-label="Report story" className="press grid h-10 w-10 shrink-0 place-items-center rounded-full text-ink/40 hover:text-blush-700"><FlagIcon className="h-5 w-5" /></button>}
         </div>
-        <div className="relative min-h-0 flex-1"><StoryPager pages={story.pages} gutter={56} label={`Pages of ${story.title}`} /></div>
+        <div className="relative min-h-0 flex-1"><StoryPager pages={story.pages} gutter={56} label={`Pages of ${story.title}`} swipe={false} pagerRef={pager} /></div>
       </div>
 
       <div className="absolute bottom-32 right-2 z-10 flex flex-col items-center gap-3">
@@ -93,8 +97,10 @@ function StoryView({ story, first, onDeleted }: { story: Story; first: boolean; 
 
       {first && <p aria-hidden="true" className="a-nudge pointer-events-none absolute bottom-[6.5rem] left-1/2 flex -translate-x-1/2 items-center gap-1 text-xs font-semibold text-ink/50"><ArrowUpIcon className="h-4 w-4" />more stories</p>}
       {note && <p role="status" className="a-fade absolute left-1/2 top-16 z-10 -translate-x-1/2 rounded-full bg-ink/85 px-4 py-2 text-xs font-semibold text-white">{note}</p>}
+    </section>
 
-      {sheet && <CommentsSheet storyId={story.id} onCount={setCount} onClose={() => setSheet(false)} />}
+    {/* Popups sit beside the story, not inside it, so touches on them never turn its pages. */}
+    {sheet && <CommentsSheet storyId={story.id} onCount={setCount} onClose={() => setSheet(false)} />}
       {modal === "report" && (
         <Modal title="Report" onClose={() => setModal("")}>
           <div className="flex flex-col gap-2">{REASONS.map((r) => <Button key={r} variant="outline" onClick={() => report(r)}>{r}</Button>)}</div>
@@ -106,7 +112,7 @@ function StoryView({ story, first, onDeleted }: { story: Story; first: boolean; 
           <div className="flex gap-3"><Button variant="danger" onClick={del}>Delete</Button><Button variant="ghost" onClick={() => setModal("")}>Cancel</Button></div>
         </Modal>
       )}
-    </section>
+    </>
   );
 }
 
