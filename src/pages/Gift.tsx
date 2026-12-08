@@ -83,7 +83,7 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
     setErr("");
     try { await api(`${base}/messages`, { method: "POST", body }); setMsg(done); setPanel(""); setGuess(""); }
     catch (e) {
-      if (e instanceof ApiError && e.status === 401) { needLogin(body.kind === "reaction" ? "react" : "guess"); return; }
+      if (e instanceof ApiError && e.status === 401) { needLogin(body.kind); return; }
       setErr(e instanceof ApiError ? e.message : "Couldn't send that.");
     }
   };
