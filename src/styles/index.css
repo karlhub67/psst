@@ -100,3 +100,33 @@ button:not(:disabled):active, .press:active { transform: scale(.94); opacity: .7
 .a-sheet { animation: sheet-up .25s ease-out backwards; }
 @keyframes nudge-up { 0%, 100% { transform: translateY(0); opacity: .5 } 50% { transform: translateY(-5px); opacity: 1 } }
 .a-nudge { animation: nudge-up 1.6s ease-in-out infinite; }
+
+/* ---- Dark mode (Settings > Appearance): pure black and white ----
+   The colour tokens flip first, so every pink/lilac/cream class turns black or white by itself: pages and cards are black, text, icons
+   and filled buttons are white (their label turns black). The rules below handle what a token swap can't: every border, ring and
+   outline is white, shadows and tints go away, pictures lose their colour, and the few places that need a special look. */
+html[data-theme="mono"] {
+  color-scheme: dark;
+  --color-cream: #000; --color-ink: #fff; --color-white: #000;
+  --color-blush-50: #000; --color-blush-100: #000; --color-blush-300: #fff; --color-blush-500: #fff; --color-blush-700: #fff;
+  --color-lilac-100: #000; --color-lilac-300: #fff; --color-lilac-500: #fff;
+}
+html[data-theme="mono"] body { background: #000; }
+/* White strokes on every corner and edge (cards, fields, buttons, dividers, rings, focus outlines). */
+html[data-theme="mono"] *, html[data-theme="mono"] ::before, html[data-theme="mono"] ::after { border-color: #fff !important; --tw-ring-color: #fff !important; --tw-shadow-color: transparent !important; outline-color: #fff; }
+html[data-theme="mono"] [role="dialog"] { border: 2px solid #fff; }
+html[data-theme="mono"] [class*="bg-ink/"] { background-color: rgb(0 0 0 / .75) !important; }   /* the dimmer behind pop-ups */
+/* Selected and current items: a white pill with black text. */
+html[data-theme="mono"] [role="tab"][aria-selected="true"] { background: #fff !important; color: #000 !important; }
+html[data-theme="mono"] nav a[aria-current="page"] { background: #000 !important; color: #fff !important; box-shadow: none; }
+/* Bottom bar: a white pill with black icons. Its number badge is black on the white pill. */
+html[data-theme="mono"] nav ul { background: #fff; }
+html[data-theme="mono"] .badge-nav { background: #000 !important; color: #fff !important; }
+html[data-theme="mono"] .badge-list { background: #fff !important; color: #000 !important; }
+/* Colour accents (errors, warnings, stars) become plain white; errors stay bold. */
+html[data-theme="mono"] [class*="text-red-"], html[data-theme="mono"] [class*="text-amber-"] { color: #fff !important; }
+html[data-theme="mono"] [class*="text-red-"] { font-weight: 700; }
+html[data-theme="mono"] [class*="bg-amber-"], html[data-theme="mono"] [class*="bg-red-"]:not(.badge-nav):not(.badge-list) { background-color: #000 !important; }
+/* Pictures and art lose their colour. The letter paper stays a pale sheet, so its text is black on it. */
+html[data-theme="mono"] img, html[data-theme="mono"] [style*="filter"], html[data-theme="mono"] [style*="letter.webp"] { filter: grayscale(1) !important; }
+html[data-theme="mono"] .letter-paper { --color-ink: #000; --color-blush-700: #000; --color-blush-500: #000; --color-blush-300: #555; --color-lilac-100: #ddd; }

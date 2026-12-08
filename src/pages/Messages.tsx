@@ -31,7 +31,7 @@ function List() {
                 </span>
                 <span className="flex flex-col items-end gap-1.5 text-xs text-ink/60">
                   <span className={unread ? "font-semibold text-ink" : ""}>{listTime(c.time)}</span>
-                  {unread ? <span role="img" aria-label={`${c.unread} unread`} className="h-3 w-3 rounded-full bg-blush-500" /> : <span className="h-3 w-3" />}
+                  {unread ? <span role="img" aria-label={`${c.unread} unread`} className="badge-list grid h-5 min-w-5 place-items-center rounded-full bg-red-500 px-1 text-[11px] font-bold leading-none text-white">{c.unread > 9 ? "9+" : c.unread}</span> : <span className="h-5" />}
                 </span>
               </Link>
             </li>

@@ -1,7 +1,7 @@
 // Psst! API. Plain Request -> Response so it can be tested outside Cloudflare.
 import { COLUMNS, SCHEMA } from "../schema";
 import { normalizeAnswer } from "./answer";
-import { checkPostText, validNickname, validUsername } from "./safety";
+import { checkPostText, checkProfileText, validNickname, validUsername } from "./safety";
 import { decrypt, encrypt, hashPassword, hmacHex, randomCode, randomToken, safeEqual, sha256Hex, verifyPassword } from "./crypto";
 
 export type Env = {
@@ -294,7 +294,14 @@ async function profileOf(env: Env, u: UserRow): Promise<{ gender: string; hobbie
 async function publicUser(env: Env, u: UserRow) {
   const s = await socialsOf(env, u);
   const prof = await profileOf(env, u);
-  return { id: u.id, username: u.username, displayName: u.display_name, bio: u.bio, gender: prof.gender, hobbies: prof.hobbies, facebook: s.facebook ?? "", instagram: s.instagram ?? "", tiktok: s.tiktok ?? "", showLinks: !!u.show_links };
+  const ph = await env.DB.prepare("SELECT (avatar_b64 != '') AS a, (cover_b64 != '') AS c, photo_v AS v FROM users WHERE id = ?").bind(u.id).first<{ a: number; c: number; v: number }>();
+  // A bio or hobbies saved before the word filter existed is hidden (not deleted) if it breaks today's rules.
+  const clean = (t: string) => (t && checkProfileText(t) ? "" : t);
+  return {
+    id: u.id, username: u.username, displayName: u.display_name, bio: clean(u.bio), gender: prof.gender, hobbies: clean(prof.hobbies),
+    facebook: s.facebook ?? "", instagram: s.instagram ?? "", tiktok: s.tiktok ?? "", showLinks: !!u.show_links,
+    avatar: ph?.a ? `/api/me/photo/avatar?v=${ph.v}` : "", cover: ph?.c ? `/api/me/photo/cover?v=${ph.v}` : "",
+  };
 }
 
 async function socials(body: Record<string, unknown>) {
@@ -467,6 +474,9 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       if (gender && !GENDERS.includes(gender)) throw bad("Pick a gender from the list.");
       const hobbies = b.hobbies === undefined ? prof.hobbies : str(b.hobbies, 120, "Hobbies");
       const bio = b.bio === undefined ? u.bio : str(b.bio, 160, "Bio");
+      // Only text that changed is checked, so saving something else never fails because of an older bio.
+      if (bio !== u.bio) { const why = checkProfileText(bio); if (why) throw bad(`Bio: ${why}`); }
+      if (hobbies !== prof.hobbies) { const why = checkProfileText(hobbies); if (why) throw bad(`Hobbies: ${why}`); }
       const old = await socialsOf(env, u);
       const soc: Record<string, string> = {};
       for (const site of Object.keys(HOSTS) as Site[]) {
@@ -492,6 +502,36 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         .bind(displayName, bio, await encrypt(env.APP_ENCRYPTION_KEY, JSON.stringify(soc)), showLinks, await encrypt(env.APP_ENCRYPTION_KEY, JSON.stringify({ gender, hobbies })), u.id).run();
       const fresh = await currentUser(env, req);
       return json({ user: fresh ? await publicUser(env, fresh) : null });
+    }
+    // ----- profile photo and cover photo (shown only to their owner) -----
+    if ((m = p.match(/^\/api\/me\/photo\/(avatar|cover)$/))) {
+      const u = need();
+      const col = m[1] === "avatar" ? "avatar_b64" : "cover_b64";
+      if (method === "GET") {
+        const row = await env.DB.prepare(`SELECT ${col} AS d FROM users WHERE id = ?`).bind(u.id).first<{ d: string }>();
+        if (!row?.d) throw new HttpError(404, "No photo.");
+        return new Response(Uint8Array.from(atob(row.d), (c) => c.charCodeAt(0)), {
+          headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=31536000, immutable", "x-content-type-options": "nosniff" },
+        });
+      }
+      if (method === "POST") {
+        await rateKey(env, `photo:${u.id}`, 20, 3600, "You changed your photo a lot. Try again in a little while.");
+        const b = await readJson(req, 700_000);
+        const raw = typeof b.data === "string" && b.data.startsWith("data:image/jpeg;base64,") ? b.data.slice(23) : "";
+        const max = m[1] === "avatar" ? 160_000 : 420_000;
+        if (!raw || raw.length > max || !/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) throw bad("That photo isn't usable. Pick another one.");
+        // Real JPEG files start with FF D8 FF.
+        const head = atob(raw.slice(0, 4));
+        if (head.charCodeAt(0) !== 0xff || head.charCodeAt(1) !== 0xd8 || head.charCodeAt(2) !== 0xff) throw bad("Only photos (JPEG, PNG, WebP) can be used.");
+        await env.DB.prepare(`UPDATE users SET ${col} = ?, photo_v = ? WHERE id = ?`).bind(raw, Date.now(), u.id).run();
+        const fresh = await currentUser(env, req);
+        return json({ user: fresh ? await publicUser(env, fresh) : null });
+      }
+      if (method === "DELETE") {
+        await env.DB.prepare(`UPDATE users SET ${col} = '', photo_v = ? WHERE id = ?`).bind(Date.now(), u.id).run();
+        const fresh = await currentUser(env, req);
+        return json({ user: fresh ? await publicUser(env, fresh) : null });
+      }
     }
     if (p === "/api/me" && method === "DELETE") {
       const u = need();
@@ -596,6 +636,7 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         const uname = str(b.username, 20, "Username", true).toLowerCase();
         const r = await env.DB.prepare("SELECT id FROM users WHERE username_lc = ?").bind(uname).first<{ id: string }>();
         if (!r) throw bad("There's no Psst! user with that username.");
+        if (user && r.id === user.id) throw bad("You can't send a gift to yourself.");
         recipientId = r.id;
       }
       const nameWords = delivery === "search" ? tokenize(name).slice(0, 8) : [];
@@ -642,6 +683,8 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       const hit = await resolveRef(env, user, rawRef);
       if (!hit) throw new HttpError(404, "That gift isn't available. Check the link.");
       const { gift, role } = hit;
+      // The sender opening their own recipient link (pasted into their own browser, say) can look at the gift but can't talk to themselves through it.
+      const owner = role === "recipient" && !!user && gift.sender_id === user.id;
       await rateLimit(env, req, "ref", 240, 60);
 
       if (role === "recipient" && gift.pw_hash && user) await adoptDeviceUnlock(env, req, user, gift.id);
@@ -671,7 +714,7 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
           }
         }
         // The category is part of the card, so it stays hidden until the card is unlocked.
-        return json({ role, design: gift.design, category: passwordRequired || locked ? "" : gift.category, status: gift.status, closed: !!gift.closed, passwordRequired, password, locked, attemptsLeft }, 200, hdr);
+        return json({ role, owner, design: gift.design, category: passwordRequired || locked ? "" : gift.category, status: gift.status, closed: !!gift.closed, passwordRequired, password, locked, attemptsLeft }, 200, hdr);
       }
 
       if (action === "unlock" && method === "POST") {
@@ -710,7 +753,8 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       if (action === "open" && method === "POST") {
         if (role !== "recipient") throw new HttpError(403, "Only the person it's for can open it.");
         const K = env.APP_ENCRYPTION_KEY;
-        if (gift.status === "sealed") await env.DB.prepare("UPDATE gifts SET status='opened', opened_at=? WHERE id=?").bind(Date.now(), gift.id).run();
+        // Looking at your own gift doesn't mark it as opened by the recipient.
+        if (gift.status === "sealed" && !owner) await env.DB.prepare("UPDATE gifts SET status='opened', opened_at=? WHERE id=?").bind(Date.now(), gift.id).run();
         let song: unknown = null;
         try { song = (JSON.parse(await decrypt(K, gift.meta_enc)) as { song?: unknown }).song ?? null; } catch { /* no song */ }
         return json({ title: await decrypt(K, gift.title_enc), message: await decrypt(K, gift.message_enc), hint: await decrypt(K, gift.hint_enc), category: gift.category, design: gift.design, song });
@@ -728,6 +772,7 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
 
       if (action === "messages" && method === "POST" && !midRaw) {
         await rateLimit(env, req, "msg", 40, 60);
+        if (owner) throw new HttpError(403, "This is your own gift, so you can't message yourself.");
         // Writing to the sender (a guess, a reaction or a reply) needs an account.
         if (role === "recipient" && !user) throw new HttpError(401, "Log in or register to send a message.");
         if (gift.closed) throw new HttpError(409, "This conversation is closed.");
@@ -750,6 +795,7 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
           return json({ ok: true });
         }
         if (sub === "react") {
+          if (owner) throw new HttpError(403, "This is your own gift, so you can't message yourself.");
           if (gift.closed) throw new HttpError(409, "This conversation is closed.");
           await env.DB.prepare("UPDATE messages SET reaction = CASE WHEN reaction IS NULL THEN '❤️' ELSE NULL END WHERE id=? AND gift_id=? AND deleted=0").bind(mid, gift.id).run();
           return json({ ok: true });
@@ -872,6 +918,20 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         return { id: g.id, name: partnerName(g), blocked: !!g.blocked, last: last && !last.deleted ? (await decrypt(env.APP_ENCRYPTION_KEY, last.body_enc)).slice(0, 80) : "Message deleted", time: last?.created_at ?? g.created_at, unread };
       }));
       return json({ items });
+    }
+
+    // Numbers for the bottom bar: unread messages, and gifts waiting to be opened. Never an error, so a guest or a hiccup just shows no badge.
+    if (p === "/api/unread" && method === "GET") {
+      if (!user) return json({ messages: 0, inbox: 0 });
+      const messages = (await env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM messages m JOIN gifts g ON g.id = m.gift_id WHERE m.deleted = 0 AND (
+           (g.recipient_user_id = ?1 AND m.from_role = 'sender' AND m.id > g.r_seen) OR
+           (g.sender_id = ?1 AND (g.recipient_user_id IS NULL OR g.recipient_user_id != ?1) AND m.from_role = 'recipient' AND m.id > g.s_seen))`,
+      ).bind(user.id).first<{ n: number }>())?.n ?? 0;
+      const inbox = (await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM gifts g WHERE g.recipient_user_id = ? AND g.status = 'sealed' AND NOT EXISTS (SELECT 1 FROM gift_attempts a WHERE a.gift_id = g.id AND a.who = ? AND a.locked = 1)",
+      ).bind(user.id, `u:${user.id}`).first<{ n: number }>())?.n ?? 0;
+      return json({ messages, inbox });
     }
 
     // ----- "Maybe for you": searchable gifts whose recipient name matches this account's display name -----

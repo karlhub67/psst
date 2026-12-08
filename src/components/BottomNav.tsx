@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useLoad, useSession } from "../lib/api";
 import { Link, usePath } from "../lib/router";
 import { ChatIcon, GiftIcon, HomeIcon, InboxIcon, UserIcon } from "./icons";
 
@@ -13,6 +14,10 @@ const items: { to: string; label: string; icon: ReactNode; also?: string[] }[] =
 /** Floating pill fixed to the bottom of every page: five round icon buttons, the current one in a lighter circle. */
 export default function BottomNav({ hidden = false }: { hidden?: boolean }) {
   const path = usePath();
+  const { me } = useSession();
+  // Unread messages and gifts waiting to be opened. Looked up again on every page change and every 15 seconds.
+  const counts = useLoad<{ messages: number; inbox: number }>(me ? `/api/unread?p=${encodeURIComponent(path)}` : null, 15000);
+  const badge = (to: string) => (!me || !counts.data ? 0 : to === "/messages" ? counts.data.messages : to === "/inbox" ? counts.data.inbox : 0);
   const active = (it: (typeof items)[number]) =>
     it.to === "/" ? path === "/" : [it.to, ...(it.also ?? [])].some((p) => path === p || path.startsWith(p + "/"));
   return (
@@ -20,11 +25,13 @@ export default function BottomNav({ hidden = false }: { hidden?: boolean }) {
       <ul className="pointer-events-auto flex items-center gap-1 rounded-full bg-blush-700 p-2 shadow-xl shadow-blush-700/30 ring-1 ring-white/20">
         {items.map((it) => {
           const on = active(it);
+          const n = badge(it.to);
           return (
             <li key={it.to}>
-              <Link to={it.to} aria-label={it.label} aria-current={on ? "page" : undefined} tabIndex={hidden ? -1 : undefined}
-                className={`press grid h-12 w-12 place-items-center rounded-full transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${on ? "bg-blush-300 text-blush-700 shadow-inner" : "text-blush-100/80 hover:bg-white/10 hover:text-white"}`}>
+              <Link to={it.to} aria-label={n > 0 ? `${it.label}, ${n} new` : it.label} aria-current={on ? "page" : undefined} tabIndex={hidden ? -1 : undefined}
+                className={`press relative grid h-12 w-12 place-items-center rounded-full transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${on ? "bg-blush-300 text-blush-700 shadow-inner" : "text-blush-100/80 hover:bg-white/10 hover:text-white"}`}>
                 {it.icon}
+                {n > 0 && <span aria-hidden="true" className="badge-nav absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-red-500 px-1 text-[11px] font-bold leading-none text-white ring-2 ring-blush-700">{n > 9 ? "9+" : n}</span>}
               </Link>
             </li>
           );

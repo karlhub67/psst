@@ -699,4 +699,59 @@ const row = sql.prepare("SELECT message_enc FROM gifts LIMIT 1").get(); assert.m
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM stories WHERE title = 'Soon gone'").get().n, 0);
 }
 
+// ---- owner can't message themselves, unread numbers, profile text filter, profile photos ----
+{
+  const owner = await reg("selfowner01", "Self Owner One");
+  let g = await raw("POST", "/api/gifts", { name: "Pal", message: "for a pal", design: "pink-box", category: "Friendship", delivery: "link", agree: true }, owner, freshIp());
+  assert.equal(g.s, 201, JSON.stringify(g.b));
+  const rr = g.b.recipientPath.split("/")[2], ss = g.b.senderPath.split("/")[2];
+  // the owner opens their own recipient link: they can look, but it isn't "opened" and they can't write to themselves
+  let r = await raw("GET", `/api/ref/${rr}/meta`, null, owner, freshIp()); assert.equal(r.b.owner, true);
+  r = await raw("POST", `/api/ref/${rr}/open`, null, owner, freshIp()); assert.equal(r.s, 200); assert.equal(r.b.message, "for a pal");
+  assert.equal(sql.prepare("SELECT g.status AS status FROM gifts g JOIN users u ON u.id = g.sender_id WHERE u.username_lc = 'selfowner01' ORDER BY g.created_at DESC LIMIT 1").get().status, "sealed");
+  for (const kind of ["text", "guess", "reaction"]) {
+    r = await raw("POST", `/api/ref/${rr}/messages`, { text: kind === "reaction" ? "\u2764\uFE0F" : "hi", kind }, owner, freshIp()); assert.equal(r.s, 403, kind);
+  }
+  // somebody else is not the owner, and their reply shows up as unread for the owner
+  const pal = await reg("palpalpal01", "Pal Pal Pal");
+  r = await raw("GET", `/api/ref/${rr}/meta`, null, pal, freshIp()); assert.equal(r.b.owner, false);
+  await raw("POST", `/api/ref/${rr}/open`, null, pal, freshIp());
+  r = await raw("POST", `/api/ref/${rr}/messages`, { text: "thank you" }, pal, freshIp()); assert.equal(r.s, 201);
+  r = await raw("GET", "/api/unread", null, owner, freshIp()); assert.equal(r.b.messages, 1);
+  await raw("GET", `/api/ref/${ss}/thread`, null, owner, freshIp());
+  r = await raw("GET", "/api/unread", null, owner, freshIp()); assert.equal(r.b.messages, 0);
+  assert.deepEqual((await raw("GET", "/api/unread", null, "", freshIp())).b, { messages: 0, inbox: 0 });
+  // gifts waiting to be opened are counted for the inbox badge
+  r = await raw("POST", "/api/gifts", { name: "Pal", message: "direct", design: "pink-box", category: "Friendship", delivery: "user", username: "palpalpal01", agree: true }, owner, freshIp()); assert.equal(r.s, 201);
+  assert.equal((await raw("GET", "/api/unread", null, pal, freshIp())).b.inbox, 1);
+  // can't send a gift to yourself by username
+  r = await raw("POST", "/api/gifts", { name: "Me", message: "to me", design: "pink-box", category: "Friendship", delivery: "user", username: "selfowner01", agree: true }, owner, freshIp()); assert.equal(r.s, 400);
+
+  // bio and hobbies use the same word filter as posts
+  const bad = [["n","i","g","g","e","r"].join(""), ["n","1","g","g","3","r"].join(""), "nigga", "f u c k you", "so much porn", "go kill yourself"];
+  for (const w of bad) { r = await raw("PATCH", "/api/me", { bio: `I am ${w}` }, owner, freshIp()); assert.equal(r.s, 400, w); }
+  r = await raw("PATCH", "/api/me", { hobbies: "shit" }, owner, freshIp()); assert.equal(r.s, 400);
+  r = await raw("PATCH", "/api/me", { bio: "I like anime and music" }, owner, freshIp()); assert.equal(r.s, 200); assert.equal(r.b.user.bio, "I like anime and music");
+  r = await raw("PATCH", "/api/me", { gender: "Male" }, owner, freshIp()); assert.equal(r.s, 200); // saving other fields still works
+  // a bio saved before the filter existed is hidden, and doesn't block saving other fields
+  const old = await reg("oldbioold01", "Old Bio Person");
+  sql.prepare("UPDATE users SET bio = ? WHERE username_lc = 'oldbioold01'").run(`I am ${bad[0]}`);
+  r = await raw("GET", "/api/me", null, old, freshIp()); assert.equal(r.b.user.bio, "");
+  r = await raw("PATCH", "/api/me", { bio: `I am ${bad[0]}`, hobbies: "anime" }, old, freshIp()); assert.equal(r.s, 200); assert.equal(r.b.user.bio, "");
+  assert.equal(checkPostText(`hello ${bad[0]}`) !== null, true); assert.equal(checkPostText("I like anime, tea and long walks") , null);
+
+  // profile photo and cover photo
+  const jpeg = "data:image/jpeg;base64,/9j/4AAQSkZJRg==";
+  r = await raw("POST", "/api/me/photo/avatar", { data: jpeg }, owner, freshIp()); assert.equal(r.s, 200); assert.match(r.b.user.avatar, /^\/api\/me\/photo\/avatar\?v=\d+$/); assert.equal(r.b.user.cover, "");
+  r = await raw("POST", "/api/me/photo/cover", { data: jpeg }, owner, freshIp()); assert.equal(r.s, 200); assert.ok(r.b.user.cover);
+  const img = await handleApi(new Request("https://t.test/api/me/photo/avatar", { headers: { cookie: owner } }), env);
+  assert.equal(img.status, 200); assert.equal(img.headers.get("content-type"), "image/jpeg"); assert.equal((await img.arrayBuffer()).byteLength, 10);
+  assert.equal((await handleApi(new Request("https://t.test/api/me/photo/avatar"), env)).status, 401);
+  assert.equal((await raw("POST", "/api/me/photo/avatar", { data: "data:image/png;base64,iVBORw0KGgo=" }, owner, freshIp())).s, 400);
+  assert.equal((await raw("POST", "/api/me/photo/avatar", { data: "data:image/jpeg;base64,AAAAAAAA" }, owner, freshIp())).s, 400); // not a JPEG
+  assert.equal((await raw("POST", "/api/me/photo/avatar", { data: "data:image/jpeg;base64," + "A".repeat(200_000) }, owner, freshIp())).s, 400); // too big
+  r = await raw("DELETE", "/api/me/photo/avatar", null, owner, freshIp()); assert.equal(r.s, 200); assert.equal(r.b.user.avatar, ""); assert.ok(r.b.user.cover);
+  assert.equal((await handleApi(new Request("https://t.test/api/me/photo/avatar", { headers: { cookie: owner } }), env)).status, 404);
+}
+
 console.log("API OK");

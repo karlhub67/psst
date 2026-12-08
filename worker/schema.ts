@@ -88,6 +88,10 @@ export const SCHEMA: string[] = [
  */
 export const COLUMNS: { table: string; column: string; ddl: string }[] = [
   { table: "users", column: "profile_enc", ddl: "ALTER TABLE users ADD COLUMN profile_enc TEXT NOT NULL DEFAULT ''" },
+  // Profile photo and cover photo: small JPEGs (resized in the browser) kept as base64, shown only to their owner. photo_v changes on every edit.
+  { table: "users", column: "avatar_b64", ddl: "ALTER TABLE users ADD COLUMN avatar_b64 TEXT NOT NULL DEFAULT ''" },
+  { table: "users", column: "cover_b64", ddl: "ALTER TABLE users ADD COLUMN cover_b64 TEXT NOT NULL DEFAULT ''" },
+  { table: "users", column: "photo_v", ddl: "ALTER TABLE users ADD COLUMN photo_v INTEGER NOT NULL DEFAULT 0" },
   { table: "gifts", column: "pw_type_enc", ddl: "ALTER TABLE gifts ADD COLUMN pw_type_enc TEXT NOT NULL DEFAULT ''" },
   { table: "gifts", column: "pw_hint_enc", ddl: "ALTER TABLE gifts ADD COLUMN pw_hint_enc TEXT NOT NULL DEFAULT ''" },
   { table: "gifts", column: "pw_hash", ddl: "ALTER TABLE gifts ADD COLUMN pw_hash TEXT NOT NULL DEFAULT ''" },

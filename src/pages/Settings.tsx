@@ -3,6 +3,7 @@ import PageBar from "../components/PageBar";
 import { Button, ButtonLink, Card, Modal, TextField, Toggle } from "../components/ui";
 import { api, ApiError, clearMe, refreshMe, useSession } from "../lib/api";
 import { clearDraft } from "../lib/draft";
+import { getTheme, setTheme } from "../lib/theme";
 import { Link, navigate } from "../lib/router";
 
 const legal = [
@@ -39,6 +40,7 @@ export default function Settings() {
   const [pw, setPw] = useState("");
   const [code, setCode] = useState("");
   const [err, setErr] = useState("");
+  const [mono, setMono] = useState(() => getTheme() === "mono");
   const logout = async () => { try { await api("/api/auth/logout", { method: "POST" }); } catch { /* ignore */ } clearDraft(); clearMe(); navigate("/"); };
   const newCode = async () => {
     setErr("");
@@ -73,6 +75,10 @@ export default function Settings() {
             <p className="mt-3 text-sm"><Link to="/send?m=gift" className="font-semibold text-blush-700 underline">Continue as guest</Link></p>
           </>
         )}
+      </Section>
+
+      <Section title="Appearance">
+        <Toggle label="Dark mode" hint="Pure black and white" checked={mono} onChange={(v) => { setMono(v); setTheme(v ? "mono" : "light"); }} />
       </Section>
 
       <Section title="Go to"><LinkList items={shortcuts} /></Section>

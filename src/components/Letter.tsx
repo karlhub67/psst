@@ -8,7 +8,7 @@ export type LetterData = { title: string; message: string; hint: string; categor
 export function LetterPaper({ data, preview = false, className = "" }: { data: LetterData; preview?: boolean; className?: string }) {
   const empty = preview && !data.message.trim() && !data.title.trim();
   return (
-    <div className={`relative mx-auto w-full overflow-hidden rounded-[2.2%] shadow-xl shadow-blush-300/40 ${className}`}
+    <div className={`letter-paper relative mx-auto w-full overflow-hidden rounded-[2.2%] shadow-xl shadow-blush-300/40 ${className}`}
       style={{ aspectRatio: "560 / 741", containerType: "inline-size", background: "url(/art/letter.webp) center / 100% 100% no-repeat, #fcf7ea" }}>
       <div className="absolute flex flex-col items-center text-center" style={{ inset: "12% 13% 11% 13%" }}>
         <HeartIcon className="h-[6cqw] w-[6cqw] shrink-0 text-blush-500" />

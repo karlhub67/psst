@@ -11,7 +11,7 @@ import { navigate, openedInApp, useSearch } from "../lib/router";
 const reactions = ["❤️", "😊", "🥹", "😳", "🎉"];
 type Phase = "closed" | "opening" | "open";
 type Meta = {
-  role: "recipient" | "sender"; design: DesignId; category: string; status: string; closed: boolean;
+  role: "recipient" | "sender"; /** true when the logged-in sender opened their own recipient link */ owner?: boolean; design: DesignId; category: string; status: string; closed: boolean;
   passwordRequired: boolean; password: { type: string; hint: string } | null; locked: boolean; attemptsLeft: number;
 };
 type Opened = { title: string; message: string; hint: string; category: string; design: DesignId; song: SongClip | null };
@@ -53,7 +53,7 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
     navigate(`/login?${q.toString()}`);
   };
   const tap = (what: "reply" | "guess" | "react") => {
-    if (!loaded) return;
+    if (!loaded || meta.data?.owner) return;
     if (!me) return needLogin(what);
     if (what === "reply") navigate(`/chat/${giftRef}`);
     else setPanel(panel === what ? "" : what);
@@ -159,11 +159,15 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
             <LetterWithSong data={content} song={content.song} autoPlay fit actions={(
               // Buttons (and the guess / reaction boxes they open) sit right under the letter, so nobody has to scroll to find them.
               <>
+              {meta.data.owner ? (
+                <p role="note" className="mx-auto max-w-xs rounded-2xl border border-blush-300 bg-white/70 px-4 py-3 text-center text-sm text-ink/80">This is your own gift, so replying is turned off. Send the link to the person it's for.</p>
+              ) : (
               <div className="flex justify-center gap-3">
                 <button type="button" onClick={() => tap("reply")} aria-label="Reply" className="press grid h-14 w-14 place-items-center rounded-full bg-blush-500 text-white shadow-lg shadow-blush-500/30"><ChatIcon className="h-7 w-7" /></button>
                 <button type="button" onClick={() => tap("guess")} aria-expanded={panel === "guess"} aria-label="Guess who" className="press grid h-14 w-14 place-items-center rounded-full border-2 border-blush-300 bg-white text-2xl font-bold text-blush-700">?</button>
                 <button type="button" onClick={() => tap("react")} aria-expanded={panel === "react"} aria-label="React" className="press grid h-14 w-14 place-items-center rounded-full border-2 border-blush-300 bg-white text-blush-700"><SmileIcon className="h-7 w-7" /></button>
               </div>
+              )}
                 {panel === "guess" && (
                   <Card className="mt-4">
                     <TextField label="Who is it?" value={guess} onChange={(e) => setGuess(e.target.value)} maxLength={60} />
