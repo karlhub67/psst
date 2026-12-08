@@ -1,0 +1,102 @@
+@import "tailwindcss";
+
+@theme {
+  --color-blush-50: #fff5f9;
+  --color-blush-100: #fde7f0;
+  --color-blush-300: #f7b2cd;
+  --color-blush-500: #d94f8d;
+  --color-blush-700: #a52d68;
+  --color-lilac-100: #efe7fb;
+  --color-lilac-300: #cdb7f0;
+  --color-lilac-500: #7f5fc4;
+  --color-cream: #fffaf3;
+  --color-ink: #3b2a3f;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-display: ui-serif, Georgia, "Times New Roman", serif;
+  --font-script: "Segoe Script", "Bradley Hand", "Brush Script MT", cursive;
+}
+
+html { background: var(--color-cream); color: var(--color-ink); font-family: var(--font-sans); scroll-behavior: smooth; }
+body { min-height: 100dvh; background:
+  radial-gradient(60rem 30rem at 10% -5%, #fde7f0 0%, transparent 60%),
+  radial-gradient(50rem 30rem at 100% 0%, #efe7fb 0%, transparent 60%), var(--color-cream); }
+
+@keyframes float { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-10px) } }
+@keyframes twinkle { 0%,100% { opacity: .35; transform: scale(.8) } 50% { opacity: 1; transform: scale(1.15) } }
+@keyframes shake { 0%,100% { transform: rotate(0) } 20% { transform: rotate(-6deg) } 40% { transform: rotate(6deg) } 60% { transform: rotate(-4deg) } 80% { transform: rotate(4deg) } }
+@keyframes box-burst { 0% { transform: scale(1); opacity: 1 } 55% { transform: scale(1.12); opacity: 1 } 100% { transform: scale(1.7); opacity: 0 } }
+@keyframes env-lift { 0% { transform: translateY(0) rotate(0); opacity: 1 } 50% { transform: translateY(-16px) rotate(-5deg); opacity: 1 } 100% { transform: translateY(50px) scale(.6); opacity: 0 } }
+@keyframes letter-rise { from { opacity: 0; transform: translateY(50px) scale(.92) } to { opacity: 1; transform: none } }
+@keyframes heart-rise { 0% { opacity: 0; transform: translateY(0) scale(.6) } 20% { opacity: 1 } 100% { opacity: 0; transform: translateY(-260px) scale(1.2) } }
+
+.a-float { animation: float 5s ease-in-out infinite; }
+.a-twinkle { animation: twinkle 3s ease-in-out infinite; }
+.a-shake { animation: shake .5s ease-in-out infinite; }
+.a-box-burst { animation: box-burst 1.4s ease-in forwards; }
+.a-env-lift { animation: env-lift 1.4s ease-in forwards; }
+.a-letter { animation: letter-rise .9s ease-out both; }
+.a-heart { animation: heart-rise 2.4s ease-out forwards; }
+
+/* Page, popup and button animation. CSS only, 150-250 ms. "backwards" fill so nothing is left applied afterwards
+   (a lingering opacity/transform would trap fixed popups under the header). */
+@keyframes fade-in { from { opacity: 0 } to { opacity: 1 } }
+@keyframes pop-in { from { opacity: 0; transform: translateY(10px) scale(.97) } to { opacity: 1; transform: none } }
+@keyframes page-in { from { opacity: 0; transform: translateY(6px) } to { opacity: 1; transform: none } }
+.a-fade { animation: fade-in .2s ease-out backwards; }
+.a-pop { animation: pop-in .22s ease-out backwards; }
+.a-page { animation: page-in .22s ease-out backwards; }
+
+@keyframes slide-down { from { opacity: 0; transform: translateY(-14px) } to { opacity: 1; transform: none } }
+@keyframes slide-in-right { from { opacity: 0; transform: translateX(24px) } to { opacity: 1; transform: none } }
+@keyframes heart-pop { 0% { transform: scale(1) } 40% { transform: scale(1.35) } 100% { transform: scale(1) } }
+/* Welcome screen -> Home: the overlay closes like an iris toward the logo in the top-left corner while Home fades in underneath. */
+@keyframes iris-out { from { clip-path: circle(150% at 50% 50%); opacity: 1; filter: blur(0) } to { clip-path: circle(0% at 14% 5%); opacity: 0; filter: blur(6px) } }
+@keyframes rise-in { from { opacity: 0; transform: translateY(18px) scale(.98) } to { opacity: 1; transform: none } }
+.a-slide { animation: slide-down .22s ease-out backwards; }
+.a-slide-r { animation: slide-in-right .22s ease-out backwards; }
+.a-heart-pop { animation: heart-pop .25s ease-out; }
+.a-iris-out { animation: iris-out .48s cubic-bezier(.65, 0, .35, 1) forwards; }
+.a-rise { animation: rise-in .25s ease-out backwards; }
+
+/* Press feedback on every button and on links styled as buttons (.press): shrinks and dims instantly while pressed,
+   then eases back over 200 ms, so even a quick tap shows it. */
+button:not(:disabled), .press {
+  transition: transform .2s ease-out, opacity .2s ease-out, background-color .2s ease, color .2s ease, border-color .2s ease, box-shadow .2s ease;
+}
+button:not(:disabled):active, .press:active { transform: scale(.94); opacity: .78; transition-duration: 0s; }
+
+@media (prefers-reduced-motion: reduce) {
+  button:not(:disabled):active, .press:active { transform: none; }
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
+
+/* Unwrapping a gift box: shake, the bow and lid float off, the box sinks away, the letter rises out. 2.4s in all. */
+@keyframes lid-away { 0% { transform: none; opacity: 1 } 100% { transform: translateY(-85%) rotate(-14deg) scale(1.08); opacity: 0 } }
+@keyframes box-sink { 0% { transform: none; opacity: 1 } 100% { transform: translateY(14%) scale(.94); opacity: 0 } }
+@keyframes letter-rise { 0% { transform: translateY(18%) scale(.5) rotate(-4deg); opacity: 0 } 40% { opacity: 1 } 100% { transform: translateY(-6%) scale(.82) rotate(2deg); opacity: 1 } }
+/* Opening a card: the seal peels off and flies away, the envelope opens into the card, the letter rises out. */
+@keyframes seal-peel { 0% { transform: none; opacity: 1 } 18% { transform: rotate(-6deg) scale(1.04) } 45% { transform: translate(8%, -22%) rotate(-24deg) scale(1.18); opacity: 1 } 100% { transform: translate(40%, -150%) rotate(-48deg) scale(.7); opacity: 0 } }
+@keyframes env-open { 0% { transform: none; opacity: 1 } 100% { transform: scale(1.12) translateY(-6%); opacity: 0 } }
+@keyframes card-in { 0% { transform: scale(.88); opacity: 0 } 100% { transform: none; opacity: 1 } }
+@keyframes glow { 0%, 100% { opacity: 0 } 50% { opacity: .8 } }
+@keyframes note-bob { 0%, 100% { transform: scaleY(.5) } 50% { transform: scaleY(1.15) } }
+.u-shake { animation: shake .5s ease-in-out; }
+.u-lid { animation: lid-away .8s .55s cubic-bezier(.5, 0, .75, 0) forwards; }
+.u-box { animation: box-sink .7s 1.3s ease-in forwards; }
+.u-letter { animation: letter-rise 1.2s 1.05s cubic-bezier(.2, .8, .3, 1) both; }
+.u-seal { animation: seal-peel 1s .2s ease-in-out forwards; }
+.u-env { animation: env-open .6s 1.15s ease-in forwards; }
+.u-card { animation: card-in .6s 1.2s ease-out both; }
+.u-glow { animation: glow 1.4s .9s ease-in-out both; }
+.u-wave { transform-origin: center; animation: note-bob 1s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .u-shake, .u-lid, .u-box, .u-letter, .u-seal, .u-env, .u-card, .u-glow, .u-wave { animation: none !important; } .u-lid, .u-box, .u-seal, .u-env { opacity: 0; } }
+
+/* Story pages: the page being left turns away like a book page (hinged on its left edge); going back, the page turns back over. */
+@keyframes turn-away { from { transform: rotateY(0); opacity: 1 } to { transform: rotateY(-72deg); opacity: 0 } }
+@keyframes turn-back { from { transform: rotateY(-72deg); opacity: 0 } to { transform: rotateY(0); opacity: 1 } }
+.a-turn-away { animation: turn-away .36s ease-in forwards; }
+.a-turn-back { animation: turn-back .36s ease-out backwards; }
+@keyframes sheet-up { from { transform: translateY(100%) } to { transform: none } }
+.a-sheet { animation: sheet-up .25s ease-out backwards; }
+@keyframes nudge-up { 0%, 100% { transform: translateY(0); opacity: .5 } 50% { transform: translateY(-5px); opacity: 1 } }
+.a-nudge { animation: nudge-up 1.6s ease-in-out infinite; }

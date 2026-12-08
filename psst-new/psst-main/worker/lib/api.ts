@@ -1,0 +1,1164 @@
+// Psst! API. Plain Request -> Response so it can be tested outside Cloudflare.
+import { COLUMNS, SCHEMA } from "../schema";
+import { normalizeAnswer } from "./answer";
+import { checkPostText, validNickname, validUsername } from "./safety";
+import { decrypt, encrypt, hashPassword, hmacHex, randomCode, randomToken, safeEqual, sha256Hex, verifyPassword } from "./crypto";
+
+export type Env = {
+  DB: D1Database;
+  APP_ENCRYPTION_KEY: string;
+  SEARCH_HMAC_KEY: string;
+  SESSION_SECRET: string;
+  ADMIN_ACCESS_SECRET?: string;
+};
+
+type Role = "recipient" | "sender";
+type UserRow = { id: string; username: string; display_name: string; bio: string; socials_enc: string; show_links: number; profile_enc: string };
+type GiftRow = {
+  id: string; sender_id: string | null; recipient_user_id: string | null; design: string; category: string; delivery: string;
+  searchable: number; meta_enc: string; title_enc: string; message_enc: string; hint_enc: string; status: string;
+  closed: number; blocked: number; r_seen: number; s_seen: number; created_at: number; opened_at: number | null;
+  pw_type_enc: string; pw_hint_enc: string; pw_hash: string; pw_salt: string;
+};
+
+const DESIGNS = ["pink-box", "purple-box", "white-envelope", "heart-envelope", "rose-letter", "mystery-package"];
+const CATEGORIES = ["Secret Crush", "Unspoken Words", "Birthday Surprise", "Just Because", "Friendship", "Appreciation", "Mystery Message"];
+const REACTIONS = ["❤️", "😊", "🥹", "😳", "🎉"];
+const REPORT_REASONS = ["Harassment or threats", "Doxxing or blackmail", "Impersonation", "Sexual content or minors", "Spam or malicious links", "Other"];
+const HOSTS = { facebook: ["facebook.com", "fb.com"], instagram: ["instagram.com"], tiktok: ["tiktok.com"] } as const;
+type Site = keyof typeof HOSTS;
+const GENDERS = ["Prefer not to say", "Female", "Male", "Non-binary", "Other"];
+const SESSION_MS = 30 * 24 * 3600 * 1000;
+const COOKIE = "psst_session";
+const DEVICE_COOKIE = "psst_device"; // random id so a guest's wrong card-password tries are counted per device
+const MAX_PW_FAILS = 5;
+const NAME_CHANGES_PER_DAY = 3;
+const MAYBE_MAX = 10;
+const MAX_SONG_SECONDS = 60;
+const FEED_PAGE = 15;
+const MAX_POST = 500;
+const MAX_CAPTION = 100;
+const MAX_COMMENT = 200;
+const MAX_COMMENTS_PER_POST = 300;
+const REPORTS_TO_HIDE = 3; // different people who must report a post or comment before it is hidden
+const POST_KINDS = ["text", "note"];
+const MAX_STORY_TITLE = 80;
+const MAX_STORY_PAGE = 800;
+const MAX_STORY_PAGES = 30;
+const STORY_PAGE_SIZE = 6;
+
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) { super(message); this.status = status; }
+}
+const bad = (m: string) => new HttpError(400, m);
+
+export function validSocialUrl(value: string, site: Site): boolean {
+  const v = value.trim();
+  if (!v) return true;
+  try {
+    const u = new URL(v);
+    if (u.protocol !== "https:") return false;
+    const host = u.hostname.toLowerCase();
+    return HOSTS[site].some((d) => host === d || host.endsWith("." + d));
+  } catch { return false; }
+}
+/**
+ * Social handle -> canonical form used for the keyed hash. Accepts a profile URL, "@name" or "name".
+ *   https://www.facebook.com/Carl.Madrid/?ref=x -> carl.madrid      https://tiktok.com/@Mad.Tok -> mad.tok
+ *   https://facebook.com/profile.php?id=123     -> id:123           @carl_j                      -> carl_j
+ * Returns "" when it isn't a plausible handle (or is a URL on some other site).
+ */
+export function normalizeHandle(site: Site, raw: string): string {
+  let v = raw.trim().toLowerCase();
+  if (!v || v.length > 300) return "";
+  const hadProtocol = /^[a-z][a-z0-9+.-]*:\/\//.test(v);
+  v = v.replace(/^[a-z][a-z0-9+.-]*:\/\//, "");
+  const hostEnd = v.search(/[/?#]/);
+  const host = hostEnd === -1 ? v : v.slice(0, hostEnd);
+  const onSite = HOSTS[site].some((d) => host === d || host.endsWith("." + d));
+  let path = "";
+  let query = "";
+  if (onSite) {
+    const rest = hostEnd === -1 ? "" : v.slice(hostEnd);
+    [path, query = ""] = rest.replace(/#.*$/, "").split("?", 2) as [string, string?];
+  } else if (hadProtocol || (hostEnd !== -1 && v[hostEnd] === "/")) {
+    return ""; // a URL on another site (or a path that isn't a profile URL)
+  } else {
+    [path, query = ""] = v.replace(/#.*$/, "").split("?", 2) as [string, string?];
+  }
+  const seg = path.split("/").filter(Boolean);
+  let h = seg[0] ?? "";
+  if (onSite && h === "profile.php") {
+    const id = new URLSearchParams(query).get("id") ?? "";
+    return /^\d{5,30}$/.test(id) ? `id:${id}` : "";
+  }
+  if (onSite && site === "facebook" && h === "people") {
+    const id = [...seg].reverse().find((x) => /^\d{5,30}$/.test(x));
+    return id ? `id:${id}` : "";
+  }
+  h = h.replace(/^@+/, "").replace(/\.+$/, "");
+  return /^[a-z0-9._-]{1,100}$/.test(h) ? h : "";
+}
+
+const FOLD: Record<string, string> = { "ß": "ss", "æ": "ae", "œ": "oe", "ø": "o", "đ": "d", "ł": "l", "ð": "d", "þ": "th", "ı": "i" };
+/** Lower-case, strip accents (José -> jose), ignore punctuation and extra spaces, drop duplicates. */
+export function tokenize(input: string): string[] {
+  const folded = input.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[ßæœøđłðþı]/g, (c) => FOLD[c]);
+  return Array.from(new Set(folded.split(/[^\p{L}\p{N}]+/u).filter(Boolean)));
+}
+
+// ---------- search index ----------
+const MIN_PREFIX = 3;
+const MAX_WORD = 30;
+type Term = { h: string; kind: "w" | "p"; src: "n" | "k" };
+
+/** Whole-word hash keeps the v1 format so gifts indexed before the migration still match. */
+const wordHash = (env: Env, w: string) => hmacHex(env.SEARCH_HMAC_KEY, w);
+const prefixHash = (env: Env, p: string) => hmacHex(env.SEARCH_HMAC_KEY, "p:" + p);
+
+async function buildTerms(env: Env, groups: { words: string[]; src: "n" | "k" }[]): Promise<Term[]> {
+  const cache = new Map<string, string>();
+  const hash = async (key: string, fn: (e: Env, v: string) => Promise<string>, v: string) => {
+    let h = cache.get(key);
+    if (!h) { h = await fn(env, v); cache.set(key, h); }
+    return h;
+  };
+  const out: Term[] = [];
+  const seen = new Set<string>();
+  for (const { words, src } of groups) {
+    for (const w of words) {
+      const chars = Array.from(w);
+      if (chars.length < MIN_PREFIX || chars.length > MAX_WORD) continue;
+      const add = async (kind: "w" | "p", value: string) => {
+        const id = `${src}:${kind}:${value}`;
+        if (seen.has(id)) return;
+        seen.add(id);
+        out.push({ h: await hash(`${kind}:${value}`, kind === "w" ? wordHash : prefixHash, value), kind, src });
+      };
+      await add("w", w);
+      for (let n = MIN_PREFIX; n < chars.length; n++) await add("p", chars.slice(0, n).join(""));
+    }
+  }
+  return out;
+}
+
+type SearchInput = { tokens: string[]; topic: string[]; category: string; design: string; handle: { platform: string; h: string } | null; who: string | null; connected: { nameWords: string[]; handles: { platform: string; h: string }[] } | null };
+type Hit = { id: string; design: string; meta_enc: string; pw_hash: string };
+const SEARCH_PAGE = 10;
+const SEARCH_MAX_PAGES = 5; // 50 results at most per search, so the list can't be used to walk through every public gift
+
+/**
+ * A gift matches when ANY searched word matches a word of the recipient's name (or the sender's keywords), so "Aubrey" finds
+ * "Aubrey Shane Mabait" and "Aubrey Mabait" still finds plain "Aubrey". Gifts matching more of the words come first, then newest.
+ * prefix=false only accepts whole words. Hidden gifts are excluded in SQL. Returns one extra row so the caller knows if there is more.
+ */
+async function findGifts(env: Env, q: SearchInput, prefix: boolean, offset: number): Promise<Hit[]> {
+  const where = ["g.searchable = 1", "g.closed = 0", "g.blocked = 0"];
+  const args: unknown[] = [];
+  const scoreParts: string[] = [];
+  const scoreArgs: unknown[] = [];
+  const hit = async (t: string, src: "n" | "k" | null) => {
+    const srcSql = src ? " AND x.src = 'k'" : "";
+    if (prefix) return { sql: `EXISTS (SELECT 1 FROM gift_terms x WHERE x.gift_id = g.id AND ((x.kind = 'w' AND x.h = ?) OR (x.kind = 'p' AND x.h = ?))${srcSql})`, args: [await wordHash(env, t), await prefixHash(env, t)] };
+    return { sql: `EXISTS (SELECT 1 FROM gift_terms x WHERE x.gift_id = g.id AND x.kind = 'w' AND x.h = ?${srcSql})`, args: [await wordHash(env, t)] };
+  };
+  for (const t of q.tokens) { const h = await hit(t, null); scoreParts.push(`(CASE WHEN ${h.sql} THEN 1 ELSE 0 END)`); scoreArgs.push(...h.args); }
+  for (const t of q.topic) { const h = await hit(t, "k"); where.push(h.sql); args.push(...h.args); }
+  if (q.category) { where.push("g.category = ?"); args.push(q.category); }
+  if (q.design) { where.push("g.design = ?"); args.push(q.design); }
+  // Exact match on a keyed hash of the normalized handle. Never combined with "no name": q.tokens is always required.
+  if (q.handle) { where.push("EXISTS (SELECT 1 FROM gift_socials s WHERE s.gift_id = g.id AND s.platform = ? AND s.h = ?)"); args.push(q.handle.platform, q.handle.h); }
+  // A card this receiver locked with wrong passwords disappears for them.
+  if (q.who) { where.push("NOT EXISTS (SELECT 1 FROM gift_attempts a WHERE a.gift_id = g.id AND a.who = ? AND a.locked = 1)"); args.push(q.who); }
+  // "Connected" filter: only gifts whose recipient is this account: every word of its nickname is a whole word of the recipient's name
+  // (same rule as "Maybe for you"), or one of the social handles on its profile equals a handle the sender entered.
+  if (q.connected) {
+    const ors: string[] = [];
+    if (q.connected.nameWords.length) {
+      const ands: string[] = [];
+      for (const w of q.connected.nameWords) { ands.push("EXISTS (SELECT 1 FROM gift_terms c WHERE c.gift_id = g.id AND c.kind = 'w' AND c.src = 'n' AND c.h = ?)"); args.push(await wordHash(env, w)); }
+      ors.push(`(${ands.join(" AND ")})`);
+    }
+    for (const hd of q.connected.handles) { ors.push("EXISTS (SELECT 1 FROM gift_socials cs WHERE cs.gift_id = g.id AND cs.platform = ? AND cs.h = ?)"); args.push(hd.platform, hd.h); }
+    where.push(ors.length ? `(${ors.join(" OR ")})` : "0 = 1");
+  }
+  const sql = `SELECT * FROM (SELECT g.id AS id, g.design AS design, g.meta_enc AS meta_enc, g.pw_hash AS pw_hash, g.created_at AS created_at, (${scoreParts.join(" + ")}) AS score FROM gifts g WHERE ${where.join(" AND ")}) WHERE score > 0 ORDER BY score DESC, created_at DESC LIMIT ${SEARCH_PAGE + 1} OFFSET ${offset}`;
+  return (await env.DB.prepare(sql).bind(...scoreArgs, ...args).all<Hit>()).results;
+}
+
+/** A signed, 24-hour reference to one gift, handed out only for gifts the sender made searchable. Password gifts still need the password. */
+async function publicRef(env: Env, giftId: string): Promise<string> {
+  const exp = Date.now() + 24 * 3600 * 1000;
+  const sig = (await hmacHex(env.SESSION_SECRET, `claim:${giftId}:${exp}`)).slice(0, 32);
+  return `c.${giftId}.${exp}.${sig}`;
+}
+
+/** Search words: ignore words shorter than 3 letters ("de", "j"), but at least one real word is required. */
+function searchWords(raw: string, label: string, required: boolean): string[] {
+  if (raw.length > 100) throw bad(`${label} is too long.`);
+  const words = tokenize(raw).filter((t) => Array.from(t).length >= MIN_PREFIX);
+  if (words.length === 0) { if (required) throw bad("Type at least 3 letters of a name or keyword."); return []; }
+  if (words.length > 5) throw bad("Use up to 5 words.");
+  if (words.some((t) => Array.from(t).length > MAX_WORD)) throw bad("One of those words is too long.");
+  return words;
+}
+
+const str = (v: unknown, max: number, name: string, required = false): string => {
+  const s = typeof v === "string" ? v.trim() : "";
+  if (required && !s) throw bad(`${name} is required.`);
+  if (s.length > max) throw bad(`${name} is too long.`);
+  return s;
+};
+
+let ready: Promise<void> | null = null;
+/** Adds columns introduced after release (SQLite can't ADD COLUMN IF NOT EXISTS). Safe to run on every cold start. */
+async function addColumns(env: Env): Promise<void> {
+  for (const c of COLUMNS) {
+    const have = (await env.DB.prepare(`SELECT name FROM pragma_table_info('${c.table}')`).all<{ name: string }>()).results;
+    if (have.some((r) => r.name === c.column)) continue;
+    try { await env.DB.prepare(c.ddl).run(); }
+    catch (e) { if (!/duplicate column/i.test(e instanceof Error ? e.message : String(e))) throw e; } // another isolate got there first
+  }
+}
+const ensureSchema = (env: Env) => (ready ??= env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s))).then(() => addColumns(env)).catch((e) => { ready = null; throw e; }));
+
+function json(data: unknown, status = 200, extra: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", ...extra },
+  });
+}
+
+async function readJson(req: Request, max = 32_768): Promise<Record<string, unknown>> {
+  if (!(req.headers.get("content-type") || "").toLowerCase().startsWith("application/json")) throw new HttpError(415, "Send JSON.");
+  const text = await req.text();
+  if (text.length > max) throw new HttpError(413, "That request is too big.");
+  try {
+    const v = JSON.parse(text || "{}");
+    if (!v || typeof v !== "object" || Array.isArray(v)) throw 0;
+    return v as Record<string, unknown>;
+  } catch { throw bad("Invalid request."); }
+}
+
+const ipOf = (req: Request) => req.headers.get("cf-connecting-ip") || "local";
+
+const ipHash = async (env: Env, req: Request) => (await hmacHex(env.SESSION_SECRET, "ip:" + ipOf(req))).slice(0, 24);
+
+async function rateLimit(env: Env, req: Request, name: string, max: number, windowSec: number): Promise<void> {
+  return rateKey(env, `${name}:${await ipHash(env, req)}`, max, windowSec);
+}
+
+/** Fixed-window counter on any key (an IP, a user, a gift + IP...). */
+async function rateKey(env: Env, k: string, max: number, windowSec: number, message = "Too many tries. Please wait a few minutes."): Promise<void> {
+  const win = Math.floor(Date.now() / (windowSec * 1000));
+  const row = await env.DB.prepare(
+    "INSERT INTO rate(k,win,n) VALUES(?,?,1) ON CONFLICT(k) DO UPDATE SET n = CASE WHEN win = excluded.win THEN n + 1 ELSE 1 END, win = excluded.win RETURNING n",
+  ).bind(k, win).first<{ n: number }>();
+  if ((row?.n ?? 0) > max) throw new HttpError(429, message);
+}
+
+function cookieOf(req: Request, name: string): string {
+  for (const part of (req.headers.get("cookie") || "").split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return "";
+}
+const sessionCookie = (token: string, maxAge: number) => `${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+
+async function currentUser(env: Env, req: Request): Promise<UserRow | null> {
+  const tok = cookieOf(req, COOKIE);
+  if (!tok) return null;
+  return env.DB.prepare(
+    "SELECT u.id,u.username,u.display_name,u.bio,u.socials_enc,u.show_links,u.profile_enc FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?",
+  ).bind(await sha256Hex(tok), Date.now()).first<UserRow>();
+}
+
+async function newSession(env: Env, userId: string): Promise<string> {
+  const token = randomToken("sess", 32);
+  const now = Date.now();
+  await env.DB.prepare("INSERT INTO sessions(token_hash,user_id,created_at,expires_at) VALUES(?,?,?,?)").bind(await sha256Hex(token), userId, now, now + SESSION_MS).run();
+  return token;
+}
+
+async function socialsOf(env: Env, u: UserRow): Promise<Record<string, string>> {
+  try { return JSON.parse(await decrypt(env.APP_ENCRYPTION_KEY, u.socials_enc) || "{}"); } catch { return {}; }
+}
+async function profileOf(env: Env, u: UserRow): Promise<{ gender: string; hobbies: string }> {
+  try {
+    const p = JSON.parse(await decrypt(env.APP_ENCRYPTION_KEY, u.profile_enc) || "{}") as { gender?: string; hobbies?: string };
+    return { gender: typeof p.gender === "string" ? p.gender : "", hobbies: typeof p.hobbies === "string" ? p.hobbies : "" };
+  } catch { return { gender: "", hobbies: "" }; }
+}
+async function publicUser(env: Env, u: UserRow) {
+  const s = await socialsOf(env, u);
+  const prof = await profileOf(env, u);
+  return { id: u.id, username: u.username, displayName: u.display_name, bio: u.bio, gender: prof.gender, hobbies: prof.hobbies, facebook: s.facebook ?? "", instagram: s.instagram ?? "", tiktok: s.tiktok ?? "", showLinks: !!u.show_links };
+}
+
+async function socials(body: Record<string, unknown>) {
+  const out: Record<string, string> = {};
+  for (const site of Object.keys(HOSTS) as Site[]) {
+    const v = str(body[site], 200, site);
+    if (!validSocialUrl(v, site)) throw bad(`Use an https:// link on ${HOSTS[site][0]}.`);
+    out[site] = v;
+  }
+  return out;
+}
+
+async function recoveryHash(env: Env, code: string) { return hmacHex(env.SESSION_SECRET, "recovery:" + code.trim().toUpperCase()); }
+
+// ---------- gifts ----------
+const giftById = (env: Env, id: string) => env.DB.prepare("SELECT * FROM gifts WHERE id = ?").bind(id).first<GiftRow>();
+
+async function resolveRef(env: Env, user: UserRow | null, rawRef: string): Promise<{ gift: GiftRow; role: Role } | null> {
+  let ref: string;
+  try { ref = decodeURIComponent(rawRef); } catch { return null; }
+  if (ref.startsWith("r_")) {
+    const g = await env.DB.prepare("SELECT * FROM gifts WHERE access_hash = ?").bind(await hmacHex(env.SESSION_SECRET, "access:" + ref)).first<GiftRow>();
+    return g ? { gift: g, role: "recipient" } : null;
+  }
+  if (ref.startsWith("s_")) {
+    const g = await env.DB.prepare("SELECT * FROM gifts WHERE sender_hash = ?").bind(await hmacHex(env.SESSION_SECRET, "sender:" + ref)).first<GiftRow>();
+    return g ? { gift: g, role: "sender" } : null;
+  }
+  if (ref.startsWith("c.")) {
+    const [, id, exp, sig] = ref.split(".");
+    if (!id || !exp || !sig || Number(exp) < Date.now()) return null;
+    const want = (await hmacHex(env.SESSION_SECRET, `claim:${id}:${exp}`)).slice(0, 32);
+    if (!safeEqual(want, sig)) return null;
+    const g = await giftById(env, id);
+    return g ? { gift: g, role: "recipient" } : null;
+  }
+  if (ref.startsWith("g_") && user) {
+    const g = await giftById(env, ref);
+    if (!g) return null;
+    if (g.recipient_user_id === user.id) return { gift: g, role: "recipient" };
+    if (g.sender_id === user.id) return { gift: g, role: "sender" };
+  }
+  return null;
+}
+
+/** The other person in a chat is never named. Blocked chats show User000. */
+const partnerName = (g: GiftRow) => (g.blocked ? "User000" : "User001");
+const giftName = async (env: Env, g: GiftRow): Promise<string> => {
+  try { return (JSON.parse(await decrypt(env.APP_ENCRYPTION_KEY, g.meta_enc)) as { name?: string }).name || "Someone"; } catch { return "Someone"; }
+};
+
+// ---------- card password ----------
+type Attempt = { fails: number; locked: number; unlocked: number };
+
+/** Who is trying a card password: the logged-in account, or (guests) a device cookie. Only hashes are stored. */
+async function identOf(_env: Env, req: Request, user: UserRow | null, create: boolean): Promise<{ who: string | null; setCookie?: string }> {
+  if (user) return { who: `u:${user.id}` };
+  const dev = cookieOf(req, DEVICE_COOKIE);
+  if (dev.length >= 20 && dev.length <= 80) return { who: "d:" + (await sha256Hex("device:" + dev)).slice(0, 32) };
+  if (!create) return { who: null };
+  const tok = randomToken("dev", 24);
+  return { who: "d:" + (await sha256Hex("device:" + tok)).slice(0, 32), setCookie: `${DEVICE_COOKIE}=${tok}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=31536000` };
+}
+const getAttempt = (env: Env, giftId: string, who: string) =>
+  env.DB.prepare("SELECT fails,locked,unlocked FROM gift_attempts WHERE gift_id=? AND who=?").bind(giftId, who).first<Attempt>();
+/** The answer is first keyed with a server secret, so a leaked database alone can't be used to guess short answers offline. */
+const pwKey = (env: Env, giftId: string, normalized: string) => hmacHex(env.SESSION_SECRET, `card-pw:${giftId}:${normalized}`);
+
+// ---------- router ----------
+export async function handleApi(req: Request, env: Env): Promise<Response> {
+  try {
+    for (const k of ["APP_ENCRYPTION_KEY", "SEARCH_HMAC_KEY", "SESSION_SECRET"] as const) {
+      if (!env[k] || env[k].length < 16) throw new HttpError(500, "The server isn't set up yet (missing secrets).");
+    }
+    if (!env.DB) throw new HttpError(500, "The server isn't set up yet (missing database).");
+    await ensureSchema(env);
+
+    const url = new URL(req.url);
+    const p = url.pathname.replace(/(.)\/+$/, "$1");
+    const method = req.method;
+    if (method !== "GET" && method !== "HEAD") {
+      const origin = req.headers.get("origin");
+      if (origin && origin !== url.origin) throw new HttpError(403, "Not allowed.");
+    }
+    const user = await currentUser(env, req);
+    const need = (): UserRow => { if (!user) throw new HttpError(401, "Please log in."); return user; };
+    let m: RegExpMatchArray | null;
+
+    if (p === "/api/health") return json({ ok: true, service: "psst" });
+
+    // ----- auth -----
+    if (p === "/api/auth/register" && method === "POST") {
+      await rateLimit(env, req, "register", 10, 3600);
+      const b = await readJson(req);
+      // One person per username (UNIQUE in the database): 8-20 lowercase letters/numbers. Nickname: 8-20 characters, nothing disturbing.
+      const un = validUsername(typeof b.username === "string" ? b.username : "");
+      if (!un.ok) throw bad(un.error);
+      const username = un.value;
+      const nn = validNickname(typeof b.displayName === "string" ? b.displayName : "");
+      if (!nn.ok) throw bad(nn.error);
+      const displayName = nn.value;
+      const password = typeof b.password === "string" ? b.password : "";
+      if (password.length < 10 || password.length > 200) throw bad("Use a password of at least 10 characters.");
+      if (b.age !== true) throw bad("You must confirm you are 18 or older.");
+      const soc = await socials(b);
+      if (await env.DB.prepare("SELECT 1 FROM users WHERE username_lc = ?").bind(username).first()) throw new HttpError(409, "That username is taken.");
+      const { hash, salt } = await hashPassword(password);
+      const code = randomCode(4);
+      const id = randomToken("u", 16);
+      try {
+        await env.DB.prepare("INSERT INTO users(id,username,username_lc,display_name,pw_hash,pw_salt,recovery_hash,socials_enc,show_links,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
+          .bind(id, username, username, displayName, hash, salt, await recoveryHash(env, code), await encrypt(env.APP_ENCRYPTION_KEY, JSON.stringify(soc)), b.showLinks === false ? 0 : 1, Date.now()).run();
+      } catch { throw new HttpError(409, "That username is taken."); }
+      const token = await newSession(env, id);
+      return json({ recoveryCode: code }, 201, { "set-cookie": sessionCookie(token, SESSION_MS / 1000) });
+    }
+    if (p === "/api/auth/login" && method === "POST") {
+      await rateLimit(env, req, "login", 15, 900);
+      const b = await readJson(req);
+      const row = await env.DB.prepare("SELECT id,pw_hash,pw_salt FROM users WHERE username_lc = ?").bind(str(b.username, 20, "Username").toLowerCase()).first<{ id: string; pw_hash: string; pw_salt: string }>();
+      const password = typeof b.password === "string" ? b.password.slice(0, 200) : "";
+      // Always do the same work so timing doesn't reveal whether the username exists.
+      const ok = row ? await verifyPassword(password, row.pw_hash, row.pw_salt) : (await hashPassword(password), false);
+      if (!row || !ok) throw new HttpError(401, "That username and password don't match.");
+      const token = await newSession(env, row.id);
+      return json({ ok: true }, 200, { "set-cookie": sessionCookie(token, SESSION_MS / 1000) });
+    }
+    if (p === "/api/auth/recover" && method === "POST") {
+      await rateLimit(env, req, "recover", 8, 3600);
+      const b = await readJson(req);
+      const password = typeof b.password === "string" ? b.password : "";
+      if (password.length < 10 || password.length > 200) throw bad("Use a new password of at least 10 characters.");
+      const row = await env.DB.prepare("SELECT id,recovery_hash FROM users WHERE username_lc = ?").bind(str(b.username, 20, "Username").toLowerCase()).first<{ id: string; recovery_hash: string }>();
+      const given = await recoveryHash(env, typeof b.code === "string" ? b.code : "");
+      if (!row || !safeEqual(row.recovery_hash, given)) throw new HttpError(401, "That username and recovery code don't match.");
+      const { hash, salt } = await hashPassword(password);
+      const code = randomCode(4);
+      await env.DB.batch([
+        env.DB.prepare("UPDATE users SET pw_hash=?, pw_salt=?, recovery_hash=? WHERE id=?").bind(hash, salt, await recoveryHash(env, code), row.id),
+        env.DB.prepare("DELETE FROM sessions WHERE user_id=?").bind(row.id),
+      ]);
+      const token = await newSession(env, row.id);
+      return json({ recoveryCode: code }, 200, { "set-cookie": sessionCookie(token, SESSION_MS / 1000) });
+    }
+    if (p === "/api/auth/logout" && method === "POST") {
+      const tok = cookieOf(req, COOKIE);
+      if (tok) await env.DB.prepare("DELETE FROM sessions WHERE token_hash=?").bind(await sha256Hex(tok)).run();
+      return json({ ok: true }, 200, { "set-cookie": sessionCookie("", 0) });
+    }
+
+    // ----- me -----
+    if (p === "/api/me" && method === "GET") return json({ user: user ? await publicUser(env, user) : null });
+    if (p === "/api/me" && method === "PATCH") {
+      const u = need();
+      const b = await readJson(req);
+      // Fields that aren't sent keep their current value, so small updates (like the links toggle) can't wipe the profile.
+      const prof = await profileOf(env, u);
+      const gender = b.gender === undefined ? prof.gender : str(b.gender, 20, "Gender");
+      if (gender && !GENDERS.includes(gender)) throw bad("Pick a gender from the list.");
+      const hobbies = b.hobbies === undefined ? prof.hobbies : str(b.hobbies, 120, "Hobbies");
+      const bio = b.bio === undefined ? u.bio : str(b.bio, 160, "Bio");
+      const old = await socialsOf(env, u);
+      const soc: Record<string, string> = {};
+      for (const site of Object.keys(HOSTS) as Site[]) {
+        const v = b[site] === undefined ? (old[site] ?? "") : str(b[site], 200, site);
+        if (!validSocialUrl(v, site)) throw bad(`Use an https:// link on ${HOSTS[site][0]}.`);
+        soc[site] = v;
+      }
+      const showLinks = b.showLinks === undefined ? u.show_links : b.showLinks === false ? 0 : 1;
+      let displayName = u.display_name;
+      if (b.displayName !== undefined) {
+        const typed = typeof b.displayName === "string" ? b.displayName.normalize("NFKC").trim().replace(/\s+/g, " ") : "";
+        if (!typed) throw bad("Nickname is required.");
+        // Only a changed nickname is checked, so older, shorter nicknames keep working until their owner edits them.
+        if (typed !== u.display_name) {
+          const nn = validNickname(typed);
+          if (!nn.ok) throw bad(nn.error);
+          // Limits how fast someone can cycle names to see which "Maybe for you" cards appear.
+          await rateKey(env, `name:${u.id}`, NAME_CHANGES_PER_DAY, 86400, `You can change your nickname ${NAME_CHANGES_PER_DAY} times a day. Try again tomorrow.`);
+          displayName = nn.value;
+        }
+      }
+      await env.DB.prepare("UPDATE users SET display_name=?, bio=?, socials_enc=?, show_links=?, profile_enc=? WHERE id=?")
+        .bind(displayName, bio, await encrypt(env.APP_ENCRYPTION_KEY, JSON.stringify(soc)), showLinks, await encrypt(env.APP_ENCRYPTION_KEY, JSON.stringify({ gender, hobbies })), u.id).run();
+      const fresh = await currentUser(env, req);
+      return json({ user: fresh ? await publicUser(env, fresh) : null });
+    }
+    if (p === "/api/me" && method === "DELETE") {
+      const u = need();
+      const b = await readJson(req);
+      if (b.confirm !== "DELETE") throw bad("Type DELETE to confirm.");
+      await env.DB.batch([
+        env.DB.prepare("UPDATE gifts SET sender_id=NULL WHERE sender_id=?").bind(u.id),
+        env.DB.prepare("UPDATE gifts SET recipient_user_id=NULL WHERE recipient_user_id=?").bind(u.id),
+        env.DB.prepare("DELETE FROM sessions WHERE user_id=?").bind(u.id),
+        env.DB.prepare("DELETE FROM gift_attempts WHERE who=?").bind(`u:${u.id}`),
+        env.DB.prepare("DELETE FROM maybe_dismissed WHERE user_id=?").bind(u.id),
+        // Feed: their posts (with everything under them), plus their hearts, comments and reports elsewhere.
+        env.DB.prepare("DELETE FROM post_hearts WHERE post_id IN (SELECT id FROM posts WHERE user_id=?)").bind(u.id),
+        env.DB.prepare("DELETE FROM post_comments WHERE post_id IN (SELECT id FROM posts WHERE user_id=?)").bind(u.id),
+        env.DB.prepare("DELETE FROM post_reports WHERE post_id IN (SELECT id FROM posts WHERE user_id=?)").bind(u.id),
+        env.DB.prepare("DELETE FROM posts WHERE user_id=?").bind(u.id),
+        env.DB.prepare("DELETE FROM post_hearts WHERE user_id=?").bind(u.id),
+        env.DB.prepare("DELETE FROM post_comments WHERE user_id=?").bind(u.id),
+        env.DB.prepare("DELETE FROM post_reports WHERE who=?").bind(u.id),
+        // Stories: theirs (with pages, hearts, comments, reports), plus their hearts, comments and reports on other stories.
+        env.DB.prepare("DELETE FROM story_pages WHERE story_id IN (SELECT id FROM stories WHERE author_id=?)").bind(u.id),
+        env.DB.prepare("DELETE FROM story_hearts WHERE story_id IN (SELECT id FROM stories WHERE author_id=?)").bind(u.id),
+        env.DB.prepare("DELETE FROM story_comments WHERE story_id IN (SELECT id FROM stories WHERE author_id=?)").bind(u.id),
+        env.DB.prepare("DELETE FROM story_reports WHERE story_id IN (SELECT id FROM stories WHERE author_id=?)").bind(u.id),
+        env.DB.prepare("DELETE FROM stories WHERE author_id=?").bind(u.id),
+        env.DB.prepare("DELETE FROM story_hearts WHERE user_id=?").bind(u.id),
+        env.DB.prepare("DELETE FROM story_comments WHERE user_id=?").bind(u.id),
+        env.DB.prepare("DELETE FROM story_reports WHERE who=?").bind(u.id),
+        env.DB.prepare("DELETE FROM users WHERE id=?").bind(u.id),
+      ]);
+      return json({ ok: true }, 200, { "set-cookie": sessionCookie("", 0) });
+    }
+    if (p === "/api/me/recovery" && method === "POST") {
+      const u = need();
+      await rateLimit(env, req, "recovery-new", 8, 3600);
+      const b = await readJson(req);
+      const row = await env.DB.prepare("SELECT pw_hash,pw_salt FROM users WHERE id=?").bind(u.id).first<{ pw_hash: string; pw_salt: string }>();
+      if (!row || !(await verifyPassword(typeof b.password === "string" ? b.password.slice(0, 200) : "", row.pw_hash, row.pw_salt))) throw new HttpError(401, "That password isn't right.");
+      const code = randomCode(4);
+      await env.DB.prepare("UPDATE users SET recovery_hash=? WHERE id=?").bind(await recoveryHash(env, code), u.id).run();
+      return json({ recoveryCode: code });
+    }
+
+    if (p === "/api/me/stats" && method === "GET") {
+      const u = need();
+      const n = async (q: string, ...a: string[]) => (await env.DB.prepare(q).bind(...a).first<{ n: number }>())?.n ?? 0;
+      return json({
+        sent: await n("SELECT COUNT(*) AS n FROM gifts WHERE sender_id = ?", u.id),
+        received: await n("SELECT COUNT(*) AS n FROM gifts WHERE recipient_user_id = ?", u.id),
+        chats: await n("SELECT COUNT(*) AS n FROM gifts g WHERE (g.sender_id = ? OR g.recipient_user_id = ?) AND EXISTS (SELECT 1 FROM messages m WHERE m.gift_id = g.id)", u.id, u.id),
+      });
+    }
+
+    // ----- create a gift -----
+    if (p === "/api/gifts" && method === "POST") {
+      await rateLimit(env, req, "gift", user ? 20 : 10, 3600);
+      const b = await readJson(req);
+      const name = str(b.name, 80, "Recipient's name", true);
+      const message = str(b.message, 1500, "Message", true);
+      const title = str(b.title, 60, "Title");
+      const hint = str(b.hint, 120, "Hint");
+      const hobbies = str(b.hobbies, 120, "Hobbies");
+      const description = str(b.description, 120, "Description");
+      const design = str(b.design, 40, "Design", true);
+      const category = str(b.category, 40, "Category", true);
+      if (!DESIGNS.includes(design)) throw bad("Pick a gift design.");
+      if (!CATEGORIES.includes(category)) throw bad("Pick a category.");
+      const delivery = str(b.delivery, 10, "Delivery", true);
+      if (!["link", "user", "search"].includes(delivery)) throw bad("Pick how to deliver it.");
+      if (b.agree !== true) throw bad("Please confirm your message follows the guidelines.");
+      const soc = await socials(b);
+      const birthday = str(b.birthday, 10, "Birthday");
+      // Optional card password: type + hint + answer, all or nothing.
+      const pwType = str(b.pwType, 40, "Password type");
+      const pwHint = str(b.pwHint, 120, "Password hint");
+      const pwAnswer = str(b.pwAnswer, 80, "Password answer");
+      const hasPw = !!(pwType || pwHint || pwAnswer);
+      if (hasPw && !(pwType && pwHint && pwAnswer)) throw bad("For a card password, fill in the type, the hint and the answer (or leave all three empty).");
+      const pwNorm = hasPw ? normalizeAnswer(pwAnswer) : "";
+      if (hasPw && !pwNorm) throw bad("The password answer needs at least one letter or number.");
+
+      // Optional song clip: a Spotify track id plus a start and end in seconds. The clip may be at most 60 seconds long.
+      let song: { id: string; start: number; end: number; title: string } | null = null;
+      if (b.song !== undefined && b.song !== null) {
+        const sg = b.song as Record<string, unknown>;
+        const sid = typeof sg.id === "string" ? sg.id : "";
+        const start = Number(sg.start), end = Number(sg.end);
+        if (!/^[A-Za-z0-9]{22}$/.test(sid)) throw bad("That doesn't look like a Spotify song link.");
+        if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > 14400 || end <= start) throw bad("Pick a start and an end for the song.");
+        if (end - start > MAX_SONG_SECONDS) throw bad("The song clip can be at most 1 minute.");
+        // eslint-disable-next-line no-control-regex
+        const stitle = (typeof sg.title === "string" ? sg.title : "").replace(/[\u0000-\u001f\u007f<>]/g, "").trim().slice(0, 80);
+        song = { id: sid, start, end, title: stitle };
+      }
+
+      let recipientId: string | null = null;
+      if (delivery === "user") {
+        const uname = str(b.username, 20, "Username", true).toLowerCase();
+        const r = await env.DB.prepare("SELECT id FROM users WHERE username_lc = ?").bind(uname).first<{ id: string }>();
+        if (!r) throw bad("There's no Psst! user with that username.");
+        recipientId = r.id;
+      }
+      const nameWords = delivery === "search" ? tokenize(name).slice(0, 8) : [];
+      const topicWords = delivery === "search" ? tokenize(`${description} ${hobbies}`).slice(0, 20) : [];
+      const terms = delivery === "search" ? await buildTerms(env, [{ words: nameWords, src: "n" }, { words: topicWords, src: "k" }]) : [];
+      if (delivery === "search" && terms.length === 0) throw bad("Searchable gifts need at least one keyword of 3+ letters.");
+
+      const id = randomToken("g", 24);
+      const pw = hasPw ? await hashPassword(await pwKey(env, id, pwNorm)) : { hash: "", salt: "" };
+      const rToken = randomToken("r", 24);
+      const sToken = randomToken("s", 24);
+            const K = env.APP_ENCRYPTION_KEY;
+      const stmts = [
+        env.DB.prepare("INSERT INTO gifts(id,sender_id,recipient_user_id,access_hash,sender_hash,claim_hash,design,category,delivery,searchable,meta_enc,title_enc,message_enc,hint_enc,created_at,pw_type_enc,pw_hint_enc,pw_hash,pw_salt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+          .bind(id, user?.id ?? null, recipientId, await hmacHex(env.SESSION_SECRET, "access:" + rToken), await hmacHex(env.SESSION_SECRET, "sender:" + sToken),
+            null, design, category, delivery, delivery === "search" ? 1 : 0,
+            await encrypt(K, JSON.stringify({ name, birthday, ...soc, ...(song ? { song } : {}) })), await encrypt(K, title), await encrypt(K, message), await encrypt(K, hint), Date.now(),
+            await encrypt(K, pwType), await encrypt(K, pwHint), pw.hash, pw.salt),
+      ];
+      // Searchable gifts: keep only a keyed hash of each normalized social handle, for the exact-match search filter.
+      if (delivery === "search") {
+        for (const site of Object.keys(HOSTS) as Site[]) {
+          const handle = normalizeHandle(site, soc[site]);
+          if (handle) stmts.push(env.DB.prepare("INSERT INTO gift_socials(gift_id,platform,h) VALUES(?,?,?)").bind(id, site, await hmacHex(env.SEARCH_HMAC_KEY, `social:${site}:${handle}`)));
+        }
+      }
+      // D1 allows 100 bound values per statement, so insert 40 rows (2 values each) at a time.
+      for (let i = 0; i < terms.length; i += 40) {
+        const chunk = terms.slice(i, i + 40);
+        stmts.push(env.DB.prepare(`INSERT INTO gift_terms(gift_id,h,kind,src) VALUES ${chunk.map((t) => `(?,?,'${t.kind}','${t.src}')`).join(",")}`)
+          .bind(...chunk.flatMap((t) => [id, t.h])));
+      }
+      await env.DB.batch(stmts);
+      return json({
+        id,
+        recipientPath: delivery === "user" ? null : `/gift/${rToken}`,
+        senderPath: `/chat/${sToken}`,
+      }, 201);
+    }
+
+    // ----- one gift / thread, by ref -----
+    if ((m = p.match(/^\/api\/ref\/([^/]+)\/([a-z]+)(?:\/(\d+))?(?:\/([a-z]+))?$/))) {
+      const [, rawRef, action, midRaw, sub] = m;
+      const hit = await resolveRef(env, user, rawRef);
+      if (!hit) throw new HttpError(404, "That gift isn't available. Check the link.");
+      const { gift, role } = hit;
+      await rateLimit(env, req, "ref", 240, 60);
+
+      // A card with a password: the link alone is not enough. Everything except looking at the password screen
+      // (meta), trying the password (unlock) and reporting needs this receiver to have unlocked it.
+      if (role === "recipient" && gift.pw_hash && !["meta", "unlock", "report"].includes(action)) {
+        const { who } = await identOf(env, req, user, false);
+        const a = who ? await getAttempt(env, gift.id, who) : null;
+        if (a?.locked) throw new HttpError(423, "This card is locked.");
+        if (!a?.unlocked) throw new HttpError(403, "Enter the card password first.");
+      }
+
+      if (action === "meta" && method === "GET") {
+        let passwordRequired = false, locked = false, attemptsLeft = MAX_PW_FAILS;
+        let password: { type: string; hint: string } | null = null;
+        let hdr: Record<string, string> = {};
+        if (role === "recipient" && gift.pw_hash) {
+          const id = await identOf(env, req, user, true);
+          if (id.setCookie) hdr = { "set-cookie": id.setCookie };
+          const a = id.who ? await getAttempt(env, gift.id, id.who) : null;
+          locked = !!a?.locked;
+          attemptsLeft = Math.max(0, MAX_PW_FAILS - (a?.fails ?? 0));
+          if (!locked && !a?.unlocked) {
+            passwordRequired = true;
+            password = { type: await decrypt(env.APP_ENCRYPTION_KEY, gift.pw_type_enc), hint: await decrypt(env.APP_ENCRYPTION_KEY, gift.pw_hint_enc) };
+          }
+        }
+        // The category is part of the card, so it stays hidden until the card is unlocked.
+        return json({ role, design: gift.design, category: passwordRequired || locked ? "" : gift.category, status: gift.status, closed: !!gift.closed, passwordRequired, password, locked, attemptsLeft }, 200, hdr);
+      }
+
+      if (action === "unlock" && method === "POST") {
+        if (role !== "recipient") throw new HttpError(403, "Only the person it's for can open it.");
+        if (!gift.pw_hash) return json({ ok: true, locked: false, attemptsLeft: MAX_PW_FAILS });
+        const id = await identOf(env, req, user, true);
+        const who = id.who as string;
+        const hdr: Record<string, string> = id.setCookie ? { "set-cookie": id.setCookie } : {};
+        const cur = await getAttempt(env, gift.id, who);
+        if (cur?.locked) return json({ ok: false, locked: true, attemptsLeft: 0 }, 200, hdr);
+        if (cur?.unlocked) return json({ ok: true, locked: false, attemptsLeft: MAX_PW_FAILS }, 200, hdr);
+        // Limits per IP overall, and per IP per card (so clearing cookies doesn't give unlimited tries).
+        await rateLimit(env, req, "pw", 30, 600);
+        await rateKey(env, `pwg:${gift.id}:${await ipHash(env, req)}`, 10, 3600);
+        const b = await readJson(req);
+        const norm = normalizeAnswer(typeof b.answer === "string" ? b.answer.slice(0, 200) : "");
+        // Reserve the attempt first (atomic), so parallel requests can't squeeze in extra tries.
+        await env.DB.prepare("INSERT OR IGNORE INTO gift_attempts(gift_id,who,fails,locked,unlocked,updated_at) VALUES(?,?,0,0,0,?)").bind(gift.id, who, Date.now()).run();
+        const res = await env.DB.prepare("UPDATE gift_attempts SET fails = fails + 1, updated_at = ? WHERE gift_id = ? AND who = ? AND locked = 0 AND unlocked = 0 RETURNING fails")
+          .bind(Date.now(), gift.id, who).first<{ fails: number }>();
+        if (!res) { const now = await getAttempt(env, gift.id, who); return json({ ok: !!now?.unlocked, locked: !!now?.locked, attemptsLeft: 0 }, 200, hdr); }
+        if (res.fails > MAX_PW_FAILS) {
+          await env.DB.prepare("UPDATE gift_attempts SET locked = 1 WHERE gift_id = ? AND who = ?").bind(gift.id, who).run();
+          return json({ ok: false, locked: true, attemptsLeft: 0 }, 200, hdr);
+        }
+        const good = norm !== "" && await verifyPassword(await pwKey(env, gift.id, norm), gift.pw_hash, gift.pw_salt);
+        if (good) {
+          await env.DB.prepare("UPDATE gift_attempts SET unlocked = 1, fails = ? WHERE gift_id = ? AND who = ?").bind(res.fails - 1, gift.id, who).run();
+          return json({ ok: true, locked: false, attemptsLeft: MAX_PW_FAILS }, 200, hdr);
+        }
+        const nowLocked = res.fails >= MAX_PW_FAILS;
+        if (nowLocked) await env.DB.prepare("UPDATE gift_attempts SET locked = 1 WHERE gift_id = ? AND who = ?").bind(gift.id, who).run();
+        return json({ ok: false, locked: nowLocked, attemptsLeft: Math.max(0, MAX_PW_FAILS - res.fails) }, 200, hdr);
+      }
+
+      if (action === "open" && method === "POST") {
+        if (role !== "recipient") throw new HttpError(403, "Only the person it's for can open it.");
+        const K = env.APP_ENCRYPTION_KEY;
+        if (gift.status === "sealed") await env.DB.prepare("UPDATE gifts SET status='opened', opened_at=? WHERE id=?").bind(Date.now(), gift.id).run();
+        let song: unknown = null;
+        try { song = (JSON.parse(await decrypt(K, gift.meta_enc)) as { song?: unknown }).song ?? null; } catch { /* no song */ }
+        return json({ title: await decrypt(K, gift.title_enc), message: await decrypt(K, gift.message_enc), hint: await decrypt(K, gift.hint_enc), category: gift.category, design: gift.design, song });
+      }
+
+      if (action === "thread" && method === "GET") {
+        const rows = (await env.DB.prepare("SELECT id,from_role,kind,body_enc,reaction,deleted,created_at FROM messages WHERE gift_id=? ORDER BY id LIMIT 500").bind(gift.id).all<{ id: number; from_role: string; kind: string; body_enc: string; reaction: string | null; deleted: number; created_at: number }>()).results;
+        const msgs = await Promise.all(rows.map(async (r) => ({ id: r.id, from: r.from_role === role ? "me" : "them", kind: r.kind, text: r.deleted ? "" : await decrypt(env.APP_ENCRYPTION_KEY, r.body_enc), reaction: r.reaction, deleted: !!r.deleted, time: r.created_at })));
+        const last = rows.length ? rows[rows.length - 1].id : 0;
+        await env.DB.prepare(`UPDATE gifts SET ${role === "recipient" ? "r_seen" : "s_seen"}=? WHERE id=?`).bind(last, gift.id).run();
+        let pwLocked = 0;
+        if (role === "sender" && gift.pw_hash) pwLocked = (await env.DB.prepare("SELECT COUNT(*) AS n FROM gift_attempts WHERE gift_id = ? AND locked = 1").bind(gift.id).first<{ n: number }>())?.n ?? 0;
+        return json({ role, closed: !!gift.closed, opened: gift.status === "opened", partner: partnerName(gift), blocked: !!gift.blocked, pwLocked, messages: msgs });
+      }
+
+      if (action === "messages" && method === "POST" && !midRaw) {
+        await rateLimit(env, req, "msg", 40, 60);
+        if (gift.closed) throw new HttpError(409, "This conversation is closed.");
+        if (role === "recipient" && gift.status !== "opened") throw new HttpError(409, "Open the gift first.");
+        const b = await readJson(req);
+        const kind = b.kind === "guess" || b.kind === "reaction" ? b.kind : "text";
+        if (kind !== "text" && role !== "recipient") throw bad("Not allowed.");
+        let text: string;
+        if (kind === "reaction") { text = str(b.text, 8, "Reaction", true); if (!REACTIONS.includes(text)) throw bad("Pick one of the reactions."); }
+        else if (kind === "guess") text = str(b.text, 60, "Guess", true);
+        else text = str(b.text, 1000, "Message", true);
+        const r = await env.DB.prepare("INSERT INTO messages(gift_id,from_role,kind,body_enc,created_at) VALUES(?,?,?,?,?) RETURNING id").bind(gift.id, role, kind, await encrypt(env.APP_ENCRYPTION_KEY, text), Date.now()).first<{ id: number }>();
+        return json({ id: r?.id }, 201);
+      }
+
+      if (action === "messages" && midRaw && method === "POST") {
+        const mid = Number(midRaw);
+        if (sub === "delete") {
+          await env.DB.prepare("UPDATE messages SET deleted=1, body_enc='', reaction=NULL WHERE id=? AND gift_id=? AND from_role=?").bind(mid, gift.id, role).run();
+          return json({ ok: true });
+        }
+        if (sub === "react") {
+          if (gift.closed) throw new HttpError(409, "This conversation is closed.");
+          await env.DB.prepare("UPDATE messages SET reaction = CASE WHEN reaction IS NULL THEN '❤️' ELSE NULL END WHERE id=? AND gift_id=? AND deleted=0").bind(mid, gift.id).run();
+          return json({ ok: true });
+        }
+      }
+
+      if (action === "end" && method === "POST") { await env.DB.prepare("UPDATE gifts SET closed=1 WHERE id=?").bind(gift.id).run(); return json({ ok: true }); }
+      if (action === "block" && method === "POST") {
+        await env.DB.prepare(`UPDATE gifts SET closed=1${role === "recipient" ? ", blocked=1, searchable=0" : ""} WHERE id=?`).bind(gift.id).run();
+        return json({ ok: true });
+      }
+      if (action === "report" && method === "POST") {
+        await rateLimit(env, req, "report", 10, 3600);
+        const b = await readJson(req);
+        const reason = str(b.reason, 60, "Reason", true);
+        if (!REPORT_REASONS.includes(reason)) throw bad("Pick a reason.");
+        await env.DB.prepare("INSERT INTO reports(gift_id,from_role,reason,created_at) VALUES(?,?,?,?)").bind(gift.id, role, reason, Date.now()).run();
+        return json({ ok: true }, 201);
+      }
+    }
+
+    // ----- search & claim -----
+    if (p === "/api/search" && method === "GET") {
+      await rateLimit(env, req, "search", 20, 60);
+      const sp = url.searchParams;
+      const category = sp.get("category") || "";
+      const design = sp.get("design") || "";
+      if (category && !CATEGORIES.includes(category)) throw bad("Pick a category from the list.");
+      if (design && !DESIGNS.includes(design)) throw bad("Pick a design from the list.");
+      // Social handle filter: exact match on a keyed hash. It only narrows a name/keyword search (q is required).
+      const platform = sp.get("platform") || "";
+      const handleRaw = sp.get("handle") || "";
+      let handle: SearchInput["handle"] = null;
+      if (handleRaw.trim()) {
+        if (!(Object.keys(HOSTS) as string[]).includes(platform)) throw bad("Pick a platform from the list.");
+        const norm = normalizeHandle(platform as Site, handleRaw);
+        if (!norm) throw bad("That doesn't look like a valid handle.");
+        handle = { platform, h: await hmacHex(env.SEARCH_HMAC_KEY, `social:${platform}:${norm}`) };
+      }
+      // "Connected": only gifts addressed to this account (see findGifts). Needs a login, because it is about who you are.
+      let connected: SearchInput["connected"] = null;
+      if (sp.get("connected") === "1") {
+        if (!user) throw new HttpError(401, "Log in to filter by people you're connected to.");
+        const soc = await socialsOf(env, user);
+        const handles: { platform: string; h: string }[] = [];
+        for (const site of Object.keys(HOSTS) as Site[]) {
+          const norm = normalizeHandle(site, soc[site] ?? "");
+          if (norm) handles.push({ platform: site, h: await hmacHex(env.SEARCH_HMAC_KEY, `social:${site}:${norm}`) });
+        }
+        const usable = (w: string) => Array.from(w).length >= MIN_PREFIX && Array.from(w).length <= MAX_WORD;
+        connected = { nameWords: tokenize(user.display_name).filter(usable).slice(0, 8), handles };
+      }
+      const page = Math.min(SEARCH_MAX_PAGES - 1, Math.max(0, Math.floor(Number(sp.get("page")) || 0)));
+      const input: SearchInput = {
+        tokens: searchWords(sp.get("q") || "", "Search", true), topic: searchWords(sp.get("topic") || "", "Topic", false), category, design, handle,
+        who: (await identOf(env, req, user, false)).who, connected,
+      };
+      // A "partial-match" query is one where prefix matching found something whole-word matching did not.
+      // Those are what make guessing name prefixes possible, so they get a stricter per-IP limit.
+      const offset = page * SEARCH_PAGE;
+      const whole = new Set((await findGifts(env, input, false, offset)).map((r) => r.id));
+      const wide = await findGifts(env, input, true, offset);
+      if (wide.some((r) => !whole.has(r.id))) await rateLimit(env, req, "search-partial", 10, 60);
+      const more = wide.length > SEARCH_PAGE && page < SEARCH_MAX_PAGES - 1;
+      // The recipient's name (so a card can say "Message for Aubrey"), the design, whether it has a password, and a signed
+      // reference to open it. Never the sender, the message or any links.
+      const results = await Promise.all(wide.slice(0, SEARCH_PAGE).map(async (r) => {
+        let name = "Someone";
+        try { name = (JSON.parse(await decrypt(env.APP_ENCRYPTION_KEY, r.meta_enc)) as { name?: string }).name || "Someone"; } catch { /* keep the fallback */ }
+        return { design: r.design, name, locked: !!r.pw_hash, ref: await publicRef(env, r.id) };
+      }));
+      return json({ results, count: results.length, more, page });
+    }
+    // A random public gift. Same rules as search: it can be opened right away unless the sender set a password.
+    if (p === "/api/random" && method === "GET") {
+      await rateLimit(env, req, "random", 30, 60);
+      const who = (await identOf(env, req, user, false)).who;
+      const row = await env.DB.prepare(
+        `SELECT g.id AS id, g.design AS design, g.pw_hash AS pw_hash FROM gifts g WHERE g.searchable = 1 AND g.closed = 0 AND g.blocked = 0${who ? " AND NOT EXISTS (SELECT 1 FROM gift_attempts a WHERE a.gift_id = g.id AND a.who = ? AND a.locked = 1)" : ""} ORDER BY RANDOM() LIMIT 1`,
+      ).bind(...(who ? [who] : [])).first<{ id: string; design: string; pw_hash: string }>();
+      if (!row) throw new HttpError(404, "No public gifts to open yet.");
+      return json({ design: row.design, locked: !!row.pw_hash, ref: await publicRef(env, row.id) });
+    }
+    if (p === "/api/claim" && method === "POST") {
+      await rateLimit(env, req, "claim", 10, 600);
+      const b = await readJson(req);
+      const code = str(b.code, 40, "Claim code", true).toUpperCase().replace(/\s+/g, "");
+      const g = await env.DB.prepare("SELECT id FROM gifts WHERE claim_hash = ? AND closed = 0").bind(await hmacHex(env.SESSION_SECRET, "claim-code:" + code)).first<{ id: string }>();
+      if (!g) throw new HttpError(404, "That code doesn't match. Check it with the sender.");
+      return json({ ref: await publicRef(env, g.id) });
+    }
+
+    // ----- dashboard lists -----
+    if (p === "/api/inbox" && method === "GET") {
+      const u = need();
+      // Cards this account locked with wrong passwords are gone from the inbox.
+      const rows = (await env.DB.prepare("SELECT * FROM gifts g WHERE g.recipient_user_id = ? AND NOT EXISTS (SELECT 1 FROM gift_attempts a WHERE a.gift_id = g.id AND a.who = ? AND a.locked = 1) ORDER BY g.created_at DESC LIMIT 100").bind(u.id, `u:${u.id}`).all<GiftRow>()).results;
+      const items = await Promise.all(rows.map(async (g) => {
+        const sealed = g.status === "sealed";
+        const msg = sealed ? "" : await decrypt(env.APP_ENCRYPTION_KEY, g.message_enc);
+        return { id: g.id, design: g.design, unread: sealed, protected: !!g.pw_hash, title: sealed ? "A Mystery Gift" : (await decrypt(env.APP_ENCRYPTION_KEY, g.title_enc)) || g.category, preview: sealed ? "Someone has a message for you…" : msg.slice(0, 80), time: g.created_at };
+      }));
+      return json({ items });
+    }
+    if (p === "/api/sent" && method === "GET") {
+      const u = need();
+      const rows = (await env.DB.prepare("SELECT g.*, (SELECT COUNT(*) FROM messages m WHERE m.gift_id = g.id AND m.from_role = 'recipient' AND m.deleted = 0) AS replies, (SELECT COUNT(*) FROM gift_attempts a WHERE a.gift_id = g.id AND a.locked = 1) AS pw_locked FROM gifts g WHERE g.sender_id = ? ORDER BY g.created_at DESC LIMIT 100").bind(u.id).all<GiftRow & { replies: number; pw_locked: number }>()).results;
+      const items = await Promise.all(rows.map(async (g) => ({ id: g.id, to: await giftName(env, g), status: g.status === "opened" ? "Opened" : g.pw_locked > 0 ? "Card locked (too many wrong passwords)" : "Not opened yet", locked: g.pw_locked, protected: !!g.pw_hash, replies: g.replies, time: g.created_at, design: g.design, via: g.delivery === "link" ? "Private link" : g.delivery === "search" ? "Searchable gift" : "Psst! user" })));
+      return json({ items });
+    }
+    if (p === "/api/chats" && method === "GET") {
+      const u = need();
+      const rows = (await env.DB.prepare("SELECT * FROM gifts g WHERE (g.sender_id = ? OR g.recipient_user_id = ?) AND EXISTS (SELECT 1 FROM messages m WHERE m.gift_id = g.id) ORDER BY g.created_at DESC LIMIT 100").bind(u.id, u.id).all<GiftRow>()).results;
+      const items = await Promise.all(rows.map(async (g) => {
+        const role: Role = g.recipient_user_id === u.id ? "recipient" : "sender";
+        const last = await env.DB.prepare("SELECT body_enc,deleted,created_at FROM messages WHERE gift_id=? ORDER BY id DESC LIMIT 1").bind(g.id).first<{ body_enc: string; deleted: number; created_at: number }>();
+        const seen = role === "recipient" ? g.r_seen : g.s_seen;
+        const other = role === "recipient" ? "sender" : "recipient";
+        const unread = (await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE gift_id=? AND from_role=? AND id>? AND deleted=0").bind(g.id, other, seen).first<{ n: number }>())?.n ?? 0;
+        return { id: g.id, name: partnerName(g), blocked: !!g.blocked, last: last && !last.deleted ? (await decrypt(env.APP_ENCRYPTION_KEY, last.body_enc)).slice(0, 80) : "Message deleted", time: last?.created_at ?? g.created_at, unread };
+      }));
+      return json({ items });
+    }
+
+    // ----- "Maybe for you": searchable gifts whose recipient name matches this account's display name -----
+    // Whole-word matches only. Every word of the display name (3+ letters) must be a whole word of the recipient's name.
+    // Hobbies only change the order. Shows the design and an opaque per-user key (to dismiss), nothing else.
+    if (p === "/api/maybe" && method === "GET") {
+      const u = need();
+      await rateLimit(env, req, "maybe", 30, 60);
+      const usable = (w: string) => Array.from(w).length >= MIN_PREFIX && Array.from(w).length <= MAX_WORD;
+      const nameWords = tokenize(u.display_name).filter(usable).slice(0, 8);
+      if (nameWords.length === 0) return json({ items: [] });
+      const hobbyWords = tokenize((await profileOf(env, u)).hobbies).filter(usable).slice(0, 5);
+      const where = ["g.searchable = 1", "g.closed = 0", "g.blocked = 0", "(g.sender_id IS NULL OR g.sender_id != ?)",
+        "NOT EXISTS (SELECT 1 FROM gift_attempts a WHERE a.gift_id = g.id AND a.who = ?)"];
+      const args: unknown[] = [u.id, `u:${u.id}`];
+      for (const w of nameWords) { where.push("EXISTS (SELECT 1 FROM gift_terms x WHERE x.gift_id = g.id AND x.kind = 'w' AND x.src = 'n' AND x.h = ?)"); args.push(await wordHash(env, w)); }
+      let order = "g.created_at DESC";
+      if (hobbyWords.length) {
+        order = `(SELECT COUNT(*) FROM gift_terms x WHERE x.gift_id = g.id AND x.kind = 'w' AND x.src = 'k' AND x.h IN (${hobbyWords.map(() => "?").join(",")})) DESC, g.created_at DESC`;
+        for (const w of hobbyWords) args.push(await wordHash(env, w)); // placeholders in ORDER BY come after the WHERE ones
+      }
+      const rows = (await env.DB.prepare(`SELECT g.id AS id, g.design AS design, g.pw_hash AS pw_hash FROM gifts g WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT 40`).bind(...args).all<Hit>()).results;
+      const gone = new Set((await env.DB.prepare("SELECT k FROM maybe_dismissed WHERE user_id = ?").bind(u.id).all<{ k: string }>()).results.map((r) => r.k));
+      const items: { key: string; design: string; locked: boolean; ref: string }[] = [];
+      for (const r of rows) {
+        const key = (await hmacHex(env.SESSION_SECRET, `maybe:${u.id}:${r.id}`)).slice(0, 24);
+        if (!gone.has(key)) items.push({ key, design: r.design, locked: !!r.pw_hash, ref: await publicRef(env, r.id) });
+        if (items.length >= MAYBE_MAX) break;
+      }
+      return json({ items });
+    }
+    if (p === "/api/maybe/dismiss" && method === "POST") {
+      const u = need();
+      await rateLimit(env, req, "maybe-dismiss", 60, 60);
+      const b = await readJson(req);
+      const key = typeof b.key === "string" ? b.key : "";
+      if (!/^[0-9a-f]{24}$/.test(key)) throw bad("Invalid card.");
+      await env.DB.prepare("INSERT OR IGNORE INTO maybe_dismissed(user_id,k,created_at) VALUES(?,?,?)").bind(u.id, key, Date.now()).run();
+      // Keep at most 200 per user so this can't be used to fill the table.
+      await env.DB.prepare("DELETE FROM maybe_dismissed WHERE user_id = ? AND k NOT IN (SELECT k FROM maybe_dismissed WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 200)").bind(u.id, u.id).run();
+      return json({ ok: true });
+    }
+
+    // ----- public feed: text posts and notes, hearts, comments -----
+    // Reading is open to everyone (guests can browse). Posting, hearting, commenting and reporting need an account.
+    // Nothing here ever returns a user id: only the public username and nickname of the author.
+    if (p === "/api/feed" && method === "GET") {
+      await rateLimit(env, req, "feed", 90, 60);
+      const before = Number(url.searchParams.get("before")) || Date.now() + 1;
+      const rows = (await env.DB.prepare(
+        `SELECT p.id, p.user_id, p.kind, p.caption, p.body, p.created_at, u.username, u.display_name,
+           (SELECT COUNT(*) FROM post_hearts h WHERE h.post_id = p.id) AS hearts,
+           (SELECT COUNT(*) FROM post_comments c WHERE c.post_id = p.id AND c.hidden = 0) AS comments,
+           (SELECT COUNT(*) FROM post_hearts h2 WHERE h2.post_id = p.id AND h2.user_id = ?) AS hearted
+         FROM posts p JOIN users u ON u.id = p.user_id
+         WHERE p.hidden = 0 AND p.created_at < ? ORDER BY p.created_at DESC LIMIT ?`,
+      ).bind(user?.id ?? "", before, FEED_PAGE + 1).all<{ id: string; user_id: string; kind: string; caption: string; body: string; created_at: number; username: string; display_name: string; hearts: number; comments: number; hearted: number }>()).results;
+      const page = rows.slice(0, FEED_PAGE);
+      return json({
+        items: page.map((r) => ({
+          id: r.id, kind: r.kind, caption: r.caption, body: r.body, time: r.created_at, hearts: r.hearts, comments: r.comments,
+          hearted: !!r.hearted, mine: !!user && r.user_id === user.id, author: { username: r.username, nickname: r.display_name },
+        })),
+        next: rows.length > FEED_PAGE ? page[page.length - 1].created_at : null,
+      });
+    }
+    if (p === "/api/posts" && method === "POST") {
+      const u = need();
+      await rateLimit(env, req, "post", 30, 3600);
+      const b = await readJson(req);
+      const kind = typeof b.kind === "string" && POST_KINDS.includes(b.kind) ? b.kind : "text";
+      const body = str(b.body, MAX_POST, "Post", true);
+      const caption = str(b.caption, MAX_CAPTION, "Caption");
+      if (Array.from(body).length < 2) throw bad("Write a little more.");
+      const why = checkPostText(body) || (caption ? checkPostText(caption) : null);
+      if (why) throw bad(why);
+      const dup = await env.DB.prepare("SELECT 1 FROM posts WHERE user_id = ? AND body = ? AND created_at > ?").bind(u.id, body, Date.now() - 600_000).first();
+      if (dup) throw bad("You already posted that.");
+      // At most 10 posts an hour per person. Only posts that were saved count, so a rejected try doesn't use one up.
+      const recent = (await env.DB.prepare("SELECT COUNT(*) AS n FROM posts WHERE user_id = ? AND created_at > ?").bind(u.id, Date.now() - 3_600_000).first<{ n: number }>())?.n ?? 0;
+      if (recent >= 10) throw new HttpError(429, "You're posting too fast. Try again in a little while.");
+      const id = randomToken("p", 12);
+      await env.DB.prepare("INSERT INTO posts(id,user_id,kind,caption,body,created_at) VALUES(?,?,?,?,?,?)").bind(id, u.id, kind, caption, body, Date.now()).run();
+      return json({ id }, 201);
+    }
+    if ((m = p.match(/^\/api\/posts\/(p_[A-Za-z0-9_-]{6,40})(?:\/(heart|comments|report))?(?:\/(c_[A-Za-z0-9_-]{6,40}))?$/))) {
+      const [, postId, sub, commentId] = m;
+      const post = await env.DB.prepare("SELECT id, user_id, hidden FROM posts WHERE id = ?").bind(postId).first<{ id: string; user_id: string; hidden: number }>();
+      if (!post || (post.hidden && !(user && post.user_id === user.id))) throw new HttpError(404, "That post isn't available.");
+
+      if (!sub && method === "DELETE") {
+        const u = need();
+        if (post.user_id !== u.id) throw new HttpError(403, "You can only delete your own posts.");
+        await env.DB.batch([
+          env.DB.prepare("DELETE FROM post_hearts WHERE post_id = ?").bind(postId),
+          env.DB.prepare("DELETE FROM post_comments WHERE post_id = ?").bind(postId),
+          env.DB.prepare("DELETE FROM post_reports WHERE post_id = ?").bind(postId),
+          env.DB.prepare("DELETE FROM posts WHERE id = ?").bind(postId),
+        ]);
+        return json({ ok: true });
+      }
+      if (sub === "heart" && !commentId && method === "POST") {
+        const u = need();
+        await rateLimit(env, req, "heart", 120, 60);
+        const had = await env.DB.prepare("SELECT 1 FROM post_hearts WHERE post_id = ? AND user_id = ?").bind(postId, u.id).first();
+        await env.DB.prepare(had ? "DELETE FROM post_hearts WHERE post_id = ? AND user_id = ?" : "INSERT OR IGNORE INTO post_hearts(post_id,user_id) VALUES(?,?)").bind(postId, u.id).run();
+        const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM post_hearts WHERE post_id = ?").bind(postId).first<{ n: number }>())?.n ?? 0;
+        return json({ hearted: !had, hearts: n });
+      }
+      if (sub === "comments" && !commentId && method === "GET") {
+        await rateLimit(env, req, "feed", 90, 60);
+        const rows = (await env.DB.prepare(
+          "SELECT c.id, c.user_id, c.body, c.created_at, u.username, u.display_name FROM post_comments c JOIN users u ON u.id = c.user_id WHERE c.post_id = ? AND c.hidden = 0 ORDER BY c.created_at LIMIT 100",
+        ).bind(postId).all<{ id: string; user_id: string; body: string; created_at: number; username: string; display_name: string }>()).results;
+        return json({
+          items: rows.map((r) => ({
+            id: r.id, body: r.body, time: r.created_at, author: { username: r.username, nickname: r.display_name },
+            mine: !!user && r.user_id === user.id, canDelete: !!user && (r.user_id === user.id || post.user_id === user.id),
+          })),
+        });
+      }
+      if (sub === "comments" && !commentId && method === "POST") {
+        const u = need();
+        await rateLimit(env, req, "comment", 60, 3600);
+        const b = await readJson(req);
+        const text = str(b.text, MAX_COMMENT, "Comment", true);
+        const why = checkPostText(text);
+        if (why) throw bad(why);
+        const mine = (await env.DB.prepare("SELECT COUNT(*) AS n FROM post_comments WHERE user_id = ? AND created_at > ?").bind(u.id, Date.now() - 3_600_000).first<{ n: number }>())?.n ?? 0;
+        if (mine >= 30) throw new HttpError(429, "You're commenting too fast. Try again in a little while.");
+        const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM post_comments WHERE post_id = ?").bind(postId).first<{ n: number }>())?.n ?? 0;
+        if (n >= MAX_COMMENTS_PER_POST) throw new HttpError(409, "Comments are closed on this post.");
+        const id = randomToken("c", 12);
+        await env.DB.prepare("INSERT INTO post_comments(id,post_id,user_id,body,created_at) VALUES(?,?,?,?,?)").bind(id, postId, u.id, text, Date.now()).run();
+        return json({ id }, 201);
+      }
+      if (sub === "comments" && commentId && method === "DELETE") {
+        const u = need();
+        const c = await env.DB.prepare("SELECT user_id FROM post_comments WHERE id = ? AND post_id = ?").bind(commentId, postId).first<{ user_id: string }>();
+        if (!c) throw new HttpError(404, "That comment isn't available.");
+        if (c.user_id !== u.id && post.user_id !== u.id) throw new HttpError(403, "You can't delete that comment.");
+        await env.DB.batch([
+          env.DB.prepare("DELETE FROM post_reports WHERE post_id = ? AND comment_id = ?").bind(postId, commentId),
+          env.DB.prepare("DELETE FROM post_comments WHERE id = ? AND post_id = ?").bind(commentId, postId),
+        ]);
+        return json({ ok: true });
+      }
+      if (sub === "report" && !commentId && method === "POST") {
+        const u = need();
+        await rateKey(env, `report:${u.id}`, 20, 3600, "Too many reports. Try again later.");
+        const b = await readJson(req);
+        const reason = str(b.reason, 60, "Reason", true);
+        if (!REPORT_REASONS.includes(reason)) throw bad("Pick a reason.");
+        const cid = typeof b.commentId === "string" ? b.commentId : "";
+        if (cid) {
+          const c = await env.DB.prepare("SELECT 1 FROM post_comments WHERE id = ? AND post_id = ?").bind(cid, postId).first();
+          if (!c) throw new HttpError(404, "That comment isn't available.");
+        }
+        await env.DB.prepare("INSERT OR IGNORE INTO post_reports(post_id,comment_id,who,reason,created_at) VALUES(?,?,?,?,?)").bind(postId, cid, u.id, reason, Date.now()).run();
+        const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM post_reports WHERE post_id = ? AND comment_id = ?").bind(postId, cid).first<{ n: number }>())?.n ?? 0;
+        if (n >= REPORTS_TO_HIDE) {
+          await env.DB.prepare(cid ? "UPDATE post_comments SET hidden = 1 WHERE id = ?" : "UPDATE posts SET hidden = 1 WHERE id = ?").bind(cid || postId).run();
+        }
+        return json({ ok: true }, 201);
+      }
+    }
+
+    // ----- stories: a title plus text pages, read like a book. Public, same rules as the feed (no links, numbers or handles). -----
+    // Reading is open to everyone. Posting, hearts, comments and reports need an account. No user ids are ever returned.
+    type StoryRow = { id: string; author_id: string; title: string; created_at: number; username: string; display_name: string; hearts: number; comments: number; hearted: number };
+    const storyCols = `s.id, s.author_id, s.title, s.created_at, u.username, u.display_name,
+      (SELECT COUNT(*) FROM story_hearts h WHERE h.story_id = s.id) AS hearts,
+      (SELECT COUNT(*) FROM story_comments c WHERE c.story_id = s.id AND c.hidden = 0) AS comments,
+      (SELECT COUNT(*) FROM story_hearts h2 WHERE h2.story_id = s.id AND h2.user_id = ?) AS hearted`;
+    const shapeStories = async (rows: StoryRow[]) => {
+      const pages = new Map<string, string[]>();
+      if (rows.length) {
+        const got = (await env.DB.prepare(`SELECT story_id, text FROM story_pages WHERE story_id IN (${rows.map(() => "?").join(",")}) ORDER BY story_id, page_number`).bind(...rows.map((r) => r.id)).all<{ story_id: string; text: string }>()).results;
+        for (const g of got) pages.set(g.story_id, [...(pages.get(g.story_id) ?? []), g.text]);
+      }
+      return rows.map((r) => ({
+        id: r.id, title: r.title, time: r.created_at, pages: pages.get(r.id) ?? [], hearts: r.hearts, comments: r.comments, hearted: !!r.hearted,
+        mine: !!user && r.author_id === user.id, author: { username: r.username, nickname: r.display_name },
+      }));
+    };
+    if (p === "/api/stories" && method === "GET") {
+      await rateLimit(env, req, "feed", 90, 60);
+      const before = Number(url.searchParams.get("before")) || Date.now() + 1;
+      const rows = (await env.DB.prepare(`SELECT ${storyCols} FROM stories s JOIN users u ON u.id = s.author_id WHERE s.hidden = 0 AND s.created_at < ? ORDER BY s.created_at DESC LIMIT ?`)
+        .bind(user?.id ?? "", before, STORY_PAGE_SIZE + 1).all<StoryRow>()).results;
+      const page = rows.slice(0, STORY_PAGE_SIZE);
+      return json({ items: await shapeStories(page), next: rows.length > STORY_PAGE_SIZE ? page[page.length - 1].created_at : null });
+    }
+    if (p === "/api/stories" && method === "POST") {
+      const u = need();
+      await rateLimit(env, req, "story", 20, 3600);
+      const b = await readJson(req, 65_536);
+      const title = str(b.title, MAX_STORY_TITLE, "Title", true);
+      if (!Array.isArray(b.pages) || b.pages.length < 1) throw bad("Add at least one page.");
+      if (b.pages.length > MAX_STORY_PAGES) throw bad(`A story can have up to ${MAX_STORY_PAGES} pages.`);
+      const texts = b.pages.map((x, i) => {
+        const t = typeof x === "string" ? x.trim() : "";
+        if (!t) throw bad(`Page ${i + 1} is empty.`);
+        if (t.length > MAX_STORY_PAGE) throw bad(`Page ${i + 1} is too long (up to ${MAX_STORY_PAGE} characters).`);
+        return t;
+      });
+      for (const t of [title, ...texts]) { const why = checkPostText(t); if (why) throw bad(why); }
+      const recent = (await env.DB.prepare("SELECT COUNT(*) AS n FROM stories WHERE author_id = ? AND created_at > ?").bind(u.id, Date.now() - 3_600_000).first<{ n: number }>())?.n ?? 0;
+      if (recent >= 5) throw new HttpError(429, "You're posting too fast. Try again in a little while.");
+      const id = randomToken("st", 12);
+      const stmts = [env.DB.prepare("INSERT INTO stories(id,author_id,title,created_at) VALUES(?,?,?,?)").bind(id, u.id, title, Date.now())];
+      // D1 allows 100 bound values per statement: 3 per page row, so insert 30 rows at most in one go (we allow 30 pages).
+      stmts.push(env.DB.prepare(`INSERT INTO story_pages(story_id,page_number,text) VALUES ${texts.map(() => "(?,?,?)").join(",")}`).bind(...texts.flatMap((t, i) => [id, i + 1, t])));
+      await env.DB.batch(stmts);
+      return json({ id }, 201);
+    }
+    if ((m = p.match(/^\/api\/stories\/(st_[A-Za-z0-9_-]{6,40})(?:\/(heart|comments|report))?(?:\/(c_[A-Za-z0-9_-]{6,40}))?$/))) {
+      const [, storyId, sub, commentId] = m;
+      const story = await env.DB.prepare("SELECT id, author_id, hidden FROM stories WHERE id = ?").bind(storyId).first<{ id: string; author_id: string; hidden: number }>();
+      if (!story || (story.hidden && !(user && story.author_id === user.id))) throw new HttpError(404, "That story isn't available.");
+
+      if (!sub && method === "GET") {
+        await rateLimit(env, req, "feed", 90, 60);
+        const row = await env.DB.prepare(`SELECT ${storyCols} FROM stories s JOIN users u ON u.id = s.author_id WHERE s.id = ?`).bind(user?.id ?? "", storyId).first<StoryRow>();
+        return json({ item: row ? (await shapeStories([row]))[0] : null });
+      }
+      if (!sub && method === "DELETE") {
+        const u = need();
+        if (story.author_id !== u.id) throw new HttpError(403, "You can only delete your own stories.");
+        await env.DB.batch(["story_pages", "story_hearts", "story_comments", "story_reports"].map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE story_id = ?`).bind(storyId))
+          .concat(env.DB.prepare("DELETE FROM stories WHERE id = ?").bind(storyId)));
+        return json({ ok: true });
+      }
+      if (sub === "heart" && !commentId && method === "POST") {
+        const u = need();
+        await rateLimit(env, req, "heart", 120, 60);
+        const had = await env.DB.prepare("SELECT 1 FROM story_hearts WHERE story_id = ? AND user_id = ?").bind(storyId, u.id).first();
+        await env.DB.prepare(had ? "DELETE FROM story_hearts WHERE story_id = ? AND user_id = ?" : "INSERT OR IGNORE INTO story_hearts(story_id,user_id) VALUES(?,?)").bind(storyId, u.id).run();
+        const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM story_hearts WHERE story_id = ?").bind(storyId).first<{ n: number }>())?.n ?? 0;
+        return json({ hearted: !had, hearts: n });
+      }
+      if (sub === "comments" && !commentId && method === "GET") {
+        await rateLimit(env, req, "feed", 90, 60);
+        const rows = (await env.DB.prepare(
+          "SELECT c.id, c.user_id, c.body, c.created_at, u.username, u.display_name FROM story_comments c JOIN users u ON u.id = c.user_id WHERE c.story_id = ? AND c.hidden = 0 ORDER BY c.created_at LIMIT 100",
+        ).bind(storyId).all<{ id: string; user_id: string; body: string; created_at: number; username: string; display_name: string }>()).results;
+        return json({
+          items: rows.map((r) => ({
+            id: r.id, body: r.body, time: r.created_at, author: { username: r.username, nickname: r.display_name },
+            mine: !!user && r.user_id === user.id, canDelete: !!user && (r.user_id === user.id || story.author_id === user.id),
+          })),
+        });
+      }
+      if (sub === "comments" && !commentId && method === "POST") {
+        const u = need();
+        await rateLimit(env, req, "comment", 60, 3600);
+        const b = await readJson(req);
+        const text = str(b.text, MAX_COMMENT, "Comment", true);
+        const why = checkPostText(text);
+        if (why) throw bad(why);
+        const mine = (await env.DB.prepare("SELECT COUNT(*) AS n FROM story_comments WHERE user_id = ? AND created_at > ?").bind(u.id, Date.now() - 3_600_000).first<{ n: number }>())?.n ?? 0;
+        if (mine >= 30) throw new HttpError(429, "You're commenting too fast. Try again in a little while.");
+        const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM story_comments WHERE story_id = ?").bind(storyId).first<{ n: number }>())?.n ?? 0;
+        if (n >= MAX_COMMENTS_PER_POST) throw new HttpError(409, "Comments are closed on this story.");
+        const id = randomToken("c", 12);
+        await env.DB.prepare("INSERT INTO story_comments(id,story_id,user_id,body,created_at) VALUES(?,?,?,?,?)").bind(id, storyId, u.id, text, Date.now()).run();
+        return json({ id }, 201);
+      }
+      if (sub === "comments" && commentId && method === "DELETE") {
+        const u = need();
+        const c = await env.DB.prepare("SELECT user_id FROM story_comments WHERE id = ? AND story_id = ?").bind(commentId, storyId).first<{ user_id: string }>();
+        if (!c) throw new HttpError(404, "That comment isn't available.");
+        if (c.user_id !== u.id && story.author_id !== u.id) throw new HttpError(403, "You can't delete that comment.");
+        await env.DB.prepare("DELETE FROM story_comments WHERE id = ? AND story_id = ?").bind(commentId, storyId).run();
+        return json({ ok: true });
+      }
+      if (sub === "report" && !commentId && method === "POST") {
+        const u = need();
+        await rateKey(env, `report:${u.id}`, 20, 3600, "Too many reports. Try again later.");
+        const b = await readJson(req);
+        const reason = str(b.reason, 60, "Reason", true);
+        if (!REPORT_REASONS.includes(reason)) throw bad("Pick a reason.");
+        await env.DB.prepare("INSERT OR IGNORE INTO story_reports(story_id,who,reason,created_at) VALUES(?,?,?,?)").bind(storyId, u.id, reason, Date.now()).run();
+        const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM story_reports WHERE story_id = ?").bind(storyId).first<{ n: number }>())?.n ?? 0;
+        if (n >= REPORTS_TO_HIDE) await env.DB.prepare("UPDATE stories SET hidden = 1 WHERE id = ?").bind(storyId).run();
+        return json({ ok: true }, 201);
+      }
+    }
+
+    // ----- moderation (optional): set ADMIN_ACCESS_SECRET to enable -----
+    if (p === "/api/admin/reports" && method === "GET") {
+      const given = (req.headers.get("authorization") || "").replace(/^Bearer /, "");
+      if (!env.ADMIN_ACCESS_SECRET || env.ADMIN_ACCESS_SECRET.length < 16 || !safeEqual(await sha256Hex(given), await sha256Hex(env.ADMIN_ACCESS_SECRET))) throw new HttpError(404, "Not found.");
+      const reports = (await env.DB.prepare("SELECT * FROM reports ORDER BY id DESC LIMIT 50").all<{ id: number; gift_id: string; from_role: string; reason: string; created_at: number }>()).results;
+      const out = await Promise.all(reports.map(async (r) => {
+        const g = await giftById(env, r.gift_id);
+        const msgs = (await env.DB.prepare("SELECT from_role,body_enc,deleted FROM messages WHERE gift_id=? ORDER BY id LIMIT 100").bind(r.gift_id).all<{ from_role: string; body_enc: string; deleted: number }>()).results;
+        return { ...r, message: g ? await decrypt(env.APP_ENCRYPTION_KEY, g.message_enc) : null, thread: await Promise.all(msgs.map(async (x) => ({ from: x.from_role, text: x.deleted ? "" : await decrypt(env.APP_ENCRYPTION_KEY, x.body_enc) }))) };
+      }));
+      return json({ reports: out });
+    }
+
+    throw new HttpError(404, "Not found.");
+  } catch (e) {
+    if (e instanceof HttpError) return json({ error: e.message }, e.status);
+    console.error("api error:", e instanceof Error ? e.message : "unknown");
+    return json({ error: "Something went wrong. Try again." }, 500);
+  }
+}
