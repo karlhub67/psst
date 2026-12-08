@@ -153,7 +153,7 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
           from the opening tap keeps playing. */}
       {content && (
         <div inert={!showLetter} aria-hidden={!showLetter}
-          className={showLetter ? `relative mx-auto max-w-xl overflow-hidden px-4 pb-6 ${inApp ? "pt-14" : "pt-4"}` : "pointer-events-none fixed -left-[9999px] top-0 w-[360px] opacity-0"}>
+          className={showLetter ? `relative mx-auto max-w-xl overflow-x-clip px-4 pb-6 ${inApp ? "pt-14" : "pt-4"}` : "pointer-events-none fixed -left-[9999px] top-0 w-[360px] opacity-0"}>
           {showLetter && <Hearts />}
           <div className={showLetter ? "a-letter" : ""}>
             <LetterWithSong data={content} song={content.song} autoPlay fit actions={(
