@@ -34,7 +34,7 @@ const DEVICE_COOKIE = "psst_device"; // random id so a guest's wrong card-passwo
 const MAX_PW_FAILS = 5;
 const NAME_CHANGES_PER_DAY = 3;
 const MAYBE_MAX = 10;
-const MAX_SONG_SECONDS = 60;
+const MAX_SONG_SECONDS = 45;
 const FEED_PAGE = 15;
 const MAX_POST = 500;
 const MAX_CAPTION = 100;
@@ -573,21 +573,22 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       const pwNorm = hasPw ? normalizeAnswer(pwAnswer) : "";
       if (hasPw && !pwNorm) throw bad("The password answer needs at least one letter or number.");
 
-      // Optional song clip: a Spotify track id plus a start and end in seconds. The clip may be at most 60 seconds long.
-      let song: { id: string; start: number; end: number; title: string; cover?: string } | null = null;
+      // Optional song clip: a Spotify track id plus a start and end in seconds. The clip may be at most 45 seconds long.
+      let song: { id: string; start: number; end: number; title: string; cover?: string; src?: "youtube" } | null = null;
       if (b.song !== undefined && b.song !== null) {
         const sg = b.song as Record<string, unknown>;
         const sid = typeof sg.id === "string" ? sg.id : "";
         const start = Number(sg.start), end = Number(sg.end);
-        if (!/^[A-Za-z0-9]{22}$/.test(sid)) throw bad("That doesn't look like a Spotify song link.");
+        const yt = sg.src === "youtube";
+        if (!(yt ? /^[A-Za-z0-9_-]{11}$/ : /^[A-Za-z0-9]{22}$/).test(sid)) throw bad("That doesn't look like a Spotify or YouTube song link.");
         if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > 14400 || end <= start) throw bad("Pick a start and an end for the song.");
-        if (end - start > MAX_SONG_SECONDS) throw bad("The song clip can be at most 1 minute.");
+        if (end - start > MAX_SONG_SECONDS) throw bad("The song clip can be at most 45 seconds.");
         // eslint-disable-next-line no-control-regex
         const stitle = (typeof sg.title === "string" ? sg.title : "").replace(/[\u0000-\u001f\u007f<>]/g, "").trim().slice(0, 80);
         // The cover picture comes from Spotify's own image host only (the page shows it in the song card).
         const cv = typeof sg.cover === "string" ? sg.cover.trim() : "";
         const cover = /^https:\/\/(?:[a-z0-9-]+\.)*(?:scdn\.co|spotifycdn\.com)\/image\/[A-Za-z0-9]{20,64}$/.test(cv) ? cv : "";
-        song = { id: sid, start, end, title: stitle, ...(cover ? { cover } : {}) };
+        song = { id: sid, start, end, title: stitle, ...(yt ? { src: "youtube" as const } : cover ? { cover } : {}) };
       }
 
       let recipientId: string | null = null;

@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { fmtTime, MAX_SONG_SECONDS, parseTime, songError, spotifyId } from "../lib/validate";
+import { fmtTime, MAX_SONG_SECONDS, parseTime, songError, songSource } from "../lib/validate";
 import type { SongClip } from "./Song";
 import { MusicIcon } from "./icons";
 import { TextField } from "./ui";
@@ -10,9 +10,10 @@ export const emptySong: SongFields = { songUrl: "", songStart: "0:00", songEnd: 
 
 /** The clip to send and play, or null when there is no song or the fields aren't valid yet. */
 export function clipOf(f: SongFields): SongClip | null {
-  const id = spotifyId(f.songUrl);
-  if (!id || songError(f.songUrl, f.songStart, f.songEnd)) return null;
-  return { id, start: parseTime(f.songStart), end: parseTime(f.songEnd), title: f.songTitle, ...(f.songCover ? { cover: f.songCover } : {}) };
+  const so = songSource(f.songUrl);
+  if (!so || songError(f.songUrl, f.songStart, f.songEnd)) return null;
+  const id = so.id;
+  return { id, ...(so.src === "youtube" ? { src: "youtube" as const } : {}), start: parseTime(f.songStart), end: parseTime(f.songEnd), title: f.songTitle, ...(f.songCover ? { cover: f.songCover } : {}) };
 }
 
 function TimeField({ label, name, value, onChange }: { label: string; name: string; value: string; onChange: (v: string) => void }) {
@@ -32,24 +33,29 @@ function TimeField({ label, name, value, onChange }: { label: string; name: stri
 }
 
 export default function SongSection({ value: f, onChange, error }: { value: SongFields; onChange: (patch: Partial<SongFields>) => void; error?: string }) {
-  const sid = spotifyId(f.songUrl);
-  // Spotify's public oEmbed gives the song's name, so the letter can show it.
+  const so = songSource(f.songUrl);
+  const sid = so?.id ?? "";
+  const isYt = so?.src === "youtube";
+  // The public oEmbed of Spotify / YouTube gives the song's name (and Spotify's also its cover), so the letter can show them.
   useEffect(() => {
     if (!sid) return;
     let off = false;
-    fetch(`https://open.spotify.com/oembed?url=${encodeURIComponent("https://open.spotify.com/track/" + sid)}`)
+    const oe = isYt
+      ? `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent("https://www.youtube.com/watch?v=" + sid)}`
+      : `https://open.spotify.com/oembed?url=${encodeURIComponent("https://open.spotify.com/track/" + sid)}`;
+    fetch(oe)
       .then((x) => x.json())
       .then((j: { title?: unknown; thumbnail_url?: unknown }) => {
         if (off) return;
         const patch: Partial<SongFields> = {};
         if (typeof j.title === "string") patch.songTitle = j.title.slice(0, 80);
-        patch.songCover = typeof j.thumbnail_url === "string" && j.thumbnail_url.length <= 300 ? j.thumbnail_url : "";
+        patch.songCover = !isYt && typeof j.thumbnail_url === "string" && j.thumbnail_url.length <= 300 ? j.thumbnail_url : "";
         onChange(patch);
       })
       .catch(() => undefined);
     return () => { off = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sid]);
+  }, [sid, isYt]);
   const a = parseTime(f.songStart), b = parseTime(f.songEnd);
   const secs = Number.isNaN(a) || Number.isNaN(b) ? 0 : b - a;
   const live = sid ? songError(f.songUrl, f.songStart, f.songEnd) : "";
@@ -57,8 +63,8 @@ export default function SongSection({ value: f, onChange, error }: { value: Song
     <div className="space-y-3 rounded-2xl border-2 border-blush-100 p-3">
       <p className="flex items-center gap-2 text-sm font-semibold"><MusicIcon className="h-5 w-5 text-blush-500" />Song <span className="font-normal text-ink/60">(optional)</span></p>
       {/* type="text" + inputMode="url" (not type="url") and a neutral name keep the browser from offering saved logins or cards here. */}
-      <TextField label="Spotify link" name="song_link" type="text" value={f.songUrl} onChange={(e) => onChange({ songUrl: e.target.value })} inputMode="url" autoCapitalize="none" autoComplete="off" autoCorrect="off" spellCheck={false}
-        placeholder="https://open.spotify.com/track/…" error={error && !sid ? error : f.songUrl.trim() && !sid ? "Paste a Spotify song link." : ""} />
+      <TextField label="Spotify or YouTube link" name="song_link" type="text" value={f.songUrl} onChange={(e) => onChange({ songUrl: e.target.value })} inputMode="url" autoCapitalize="none" autoComplete="off" autoCorrect="off" spellCheck={false}
+        placeholder="Paste a Spotify or YouTube link" error={error && !sid ? error : f.songUrl.trim() && !sid ? "Paste a Spotify or YouTube song link." : ""} />
       {sid && (
         <div className="grid gap-3 sm:grid-cols-2">
           <TimeField label="Start" name="song_start" value={f.songStart} onChange={(v) => {
@@ -69,8 +75,11 @@ export default function SongSection({ value: f, onChange, error }: { value: Song
           }} />
           <TimeField label="End" name="song_end" value={f.songEnd} onChange={(v) => onChange({ songEnd: v })} />
           <p className={`-mt-1 text-xs sm:col-span-2 ${live || error ? "font-medium text-red-700" : "text-ink/60"}`} role={live || error ? "alert" : undefined}>
-            {live || error || `${secs > 0 ? `${secs}s` : ""} · max 1 min`}
+            {live || error || `${secs > 0 ? `${secs}s` : ""} · max 45s`}
           </p>
+          <p className="-mt-1 text-xs text-ink/60 sm:col-span-2">{isYt
+            ? "YouTube plays your exact start and end for everyone, but YouTube may show a short ad first."
+            : "Heads up: Spotify only plays your exact start and end for people who are logged in to Spotify. Everyone else hears a 30-second preview that Spotify chooses. Want the exact part for everyone? Paste a YouTube link instead."}</p>
         </div>
       )}
     </div>

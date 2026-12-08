@@ -142,5 +142,5 @@ These limits are per IP, so they slow down guessing but won't stop a determined 
 ### Song on a card
 
 - A card can carry one Spotify song clip: track id, start, end and a title (max 80 characters, no `<` `>`). It is saved inside the encrypted gift details and only returned when the recipient opens the gift.
-- The server rejects a clip longer than 60 seconds, a bad track id or a reversed range. The app stores only a link, never audio.
+- The server rejects a clip longer than 45 seconds, a bad track id or a reversed range. The app stores only a link, never audio.
 - Playing uses Spotify's own embedded player (loaded from `open.spotify.com` when a gift with a song is opened). Spotify decides what is audible: logged-out listeners may only get previews.

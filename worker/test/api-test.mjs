@@ -586,14 +586,21 @@ for (const row of sql.prepare("SELECT caption, body FROM posts").all()) assert.e
 {
   const base = { name: "Song Tester", message: "with a song", design: "white-envelope", category: "Friendship", delivery: "link", agree: true };
   const id = "4uLU6hMCjMI75M1A2tKUQC";
-  assert.equal((await call("POST", "/api/gifts", { ...base, song: { id, start: 90, end: 151, title: "x" } })).s, 400, "61s clip");
+  assert.equal((await call("POST", "/api/gifts", { ...base, song: { id, start: 90, end: 136, title: "x" } })).s, 400, "46s clip");
   assert.equal((await call("POST", "/api/gifts", { ...base, song: { id: "short", start: 0, end: 30 } })).s, 400);
+  // YouTube clip: 11-character id, same 45 second limit, stored with src "youtube"
+  assert.equal((await call("POST", "/api/gifts", { ...base, song: { id: "dQw4w9WgXcQ", src: "youtube", start: 0, end: 46 } })).s, 400, "46s youtube clip");
+  assert.equal((await call("POST", "/api/gifts", { ...base, song: { id, src: "youtube", start: 0, end: 30 } })).s, 400, "spotify id sent as youtube");
+  const yok = await call("POST", "/api/gifts", { ...base, song: { id: "dQw4w9WgXcQ", src: "youtube", start: 5, end: 35, title: "Clip" } });
+  assert.equal(yok.s, 201, JSON.stringify(yok.b));
+  const yo = await call("POST", `/api/ref/${yok.b.recipientPath.split("/")[2]}/open`);
+  assert.deepEqual(yo.b.song, { id: "dQw4w9WgXcQ", src: "youtube", start: 5, end: 35, title: "Clip" });
   assert.equal((await call("POST", "/api/gifts", { ...base, song: { id, start: 50, end: 40 } })).s, 400);
   assert.equal((await call("POST", "/api/gifts", { ...base, song: { id, start: -1, end: 40 } })).s, 400);
-  const ok = await call("POST", "/api/gifts", { ...base, song: { id, start: 90, end: 150, title: "Nice <b>Song</b> - Artist" } });
+  const ok = await call("POST", "/api/gifts", { ...base, song: { id, start: 90, end: 130, title: "Nice <b>Song</b> - Artist" } });
   assert.equal(ok.s, 201, JSON.stringify(ok.b));
   const o = await call("POST", `/api/ref/${ok.b.recipientPath.split("/")[2]}/open`);
-  assert.deepEqual(o.b.song, { id, start: 90, end: 150, title: "Nice bSong/b - Artist" });
+  assert.deepEqual(o.b.song, { id, start: 90, end: 130, title: "Nice bSong/b - Artist" });
   const none = await call("POST", "/api/gifts", base);
   assert.equal((await call("POST", `/api/ref/${none.b.recipientPath.split("/")[2]}/open`)).b.song, null);
 }
@@ -635,10 +642,10 @@ const row = sql.prepare("SELECT message_enc FROM gifts LIMIT 1").get(); assert.m
   r = await raw("POST", `/api/ref/${lk.ref}/unlock`, { answer: "biscuit!" }, dev, "41.0.0.1"); assert.equal(r.b.ok, true);
   r = await raw("POST", `/api/ref/${lk.ref}/open`, null, dev, "41.0.0.1"); assert.equal(r.s, 200); assert.deepEqual(r.b.song, { id: "5bxb2SvQ2JJKpWHbfq5E1J", start: 45, end: 75, title: "Song" }); // song stored on a box gift too
   // song rules are checked on the server for every design
-  for (const [song, label] of [[{ id: "5bxb2SvQ2JJKpWHbfq5E1J", start: 10, end: 5 }, "end before start"], [{ id: "5bxb2SvQ2JJKpWHbfq5E1J", start: 0, end: 61 }, "over a minute"], [{ id: "short", start: 0, end: 30 }, "bad id"], [{ id: "5bxb2SvQ2JJKpWHbfq5E1J", start: 0.5, end: 30 }, "fractions"]]) {
+  for (const [song, label] of [[{ id: "5bxb2SvQ2JJKpWHbfq5E1J", start: 10, end: 5 }, "end before start"], [{ id: "5bxb2SvQ2JJKpWHbfq5E1J", start: 0, end: 46 }, "over 45 seconds"], [{ id: "short", start: 0, end: 30 }, "bad id"], [{ id: "5bxb2SvQ2JJKpWHbfq5E1J", start: 0.5, end: 30 }, "fractions"]]) {
     r = await raw("POST", "/api/gifts", { name: "Song Test", message: "m", design: "purple-box", category: "Friendship", delivery: "link", agree: true, song }, "", freshIp()); assert.equal(r.s, 400, label);
   }
-  r = await raw("POST", "/api/gifts", { name: "Song Test", message: "m", design: "mystery-package", category: "Friendship", delivery: "link", agree: true, song: { id: "5bxb2SvQ2JJKpWHbfq5E1J", start: 90, end: 150 } }, "", freshIp()); assert.equal(r.s, 201);
+  r = await raw("POST", "/api/gifts", { name: "Song Test", message: "m", design: "mystery-package", category: "Friendship", delivery: "link", agree: true, song: { id: "5bxb2SvQ2JJKpWHbfq5E1J", start: 90, end: 130 } }, "", freshIp()); assert.equal(r.s, 201);
   // random: public gifts only, same rules
   const seen = new Set(); for (let i = 0; i < 25; i++) { r = await raw("GET", "/api/random", null, "", freshIp()); assert.equal(r.s, 200); assert.deepEqual(Object.keys(r.b).sort(), ["design", "locked", "ref"]); seen.add(r.b.locked); if (!r.b.locked) assert.equal((await raw("POST", `/api/ref/${r.b.ref}/open`, null, "", freshIp())).s, 200); else assert.equal((await raw("POST", `/api/ref/${r.b.ref}/open`, null, "", freshIp())).s, 403); }
   // "connected" filter: needs a login; only gifts addressed to this account (nickname words, or a social handle on its profile)

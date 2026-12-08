@@ -3,7 +3,7 @@ import { clipProgress, clipStep, msUntilEnd, needSeekOnPlay } from "../lib/clip"
 import { fmtTime } from "../lib/validate";
 import { MusicIcon, PauseIcon, PlayIcon } from "./icons";
 
-export type SongClip = { id: string; start: number; end: number; title: string; cover?: string };
+export type SongClip = { id: string; start: number; end: number; title: string; cover?: string; src?: "youtube" };
 
 type PlaybackData = { position: number; isPaused: boolean; duration: number };
 type Controller = { play(): void; pause(): void; restart?(): void; seek(s: number): void; destroy(): void; addListener(ev: string, cb: (e: { data: PlaybackData }) => void): void };
@@ -36,7 +36,7 @@ export function spotifyApi(): Promise<Api> {
  *    card shows a "Tap to play song" button.
  *  - Add ?songdebug=1 to the address to see what Spotify reports under the player.
  */
-function useClip(song: SongClip, autoPlay: boolean) {
+function useClip(song: SongClip, autoPlay: boolean, enabled = true) {
   const host = useRef<HTMLDivElement>(null);
   const ctl = useRef<Controller | null>(null);
   const needSeek = useRef(true);
@@ -58,6 +58,7 @@ function useClip(song: SongClip, autoPlay: boolean) {
   const [dbg, setDbg] = useState("");
   const debug = typeof window !== "undefined" && /songdebug/.test(window.location.search);
   useEffect(() => {
+    if (!enabled) return;
     let off = false;
     const clip = { start: song.start, end: song.end };
     const el = document.createElement("div");
@@ -132,7 +133,7 @@ function useClip(song: SongClip, autoPlay: boolean) {
       try { ctl.current?.destroy(); } catch { /* already gone */ }
       ctl.current = null; el.remove(); // removing the player's frame ends any sound it was making
     };
-  }, [song.id, song.start, song.end, autoPlay, gen, debug]);
+  }, [song.id, song.start, song.end, autoPlay, gen, debug, enabled]);
   const toggle = () => {
     const c = ctl.current;
     if (!c) return;
@@ -147,13 +148,113 @@ function useClip(song: SongClip, autoPlay: boolean) {
   return { host, ready, playing, pos, toggle, blocked, preview, dbg };
 }
 
+type YTPlayer = { playVideo(): void; pauseVideo(): void; seekTo(s: number, allowSeekAhead: boolean): void; getCurrentTime(): number; destroy(): void };
+type YTApi = { Player: new (el: HTMLElement, opts: unknown) => YTPlayer };
+let ytApiReady: Promise<YTApi> | null = null;
+/** Loads YouTube's iFrame API once. */
+export function youtubeApi(): Promise<YTApi> {
+  if (!ytApiReady) {
+    ytApiReady = new Promise((resolve, reject) => {
+      const w = window as unknown as { YT?: YTApi; onYouTubeIframeAPIReady?: () => void };
+      if (w.YT?.Player) { resolve(w.YT); return; }
+      const prev = w.onYouTubeIframeAPIReady;
+      w.onYouTubeIframeAPIReady = () => { prev?.(); resolve(w.YT as YTApi); };
+      const sc = document.createElement("script");
+      sc.src = "https://www.youtube.com/iframe_api";
+      sc.async = true;
+      sc.onerror = () => { ytApiReady = null; reject(new Error("blocked")); };
+      document.body.appendChild(sc);
+    });
+  }
+  return ytApiReady;
+}
+
+/**
+ * Plays only the chosen part of a YouTube video (seconds `start` to `end`) with a hidden YouTube player.
+ * Unlike Spotify's embed this needs no login: every Play jumps to `start` (or resumes if paused inside the clip), and a 4-times-a-second
+ * check stops it at `end`. YouTube may show an ad before the video, which this page can't control.
+ */
+function useYouTubeClip(song: SongClip, autoPlay: boolean, enabled: boolean) {
+  const host = useRef<HTMLDivElement>(null);
+  const ctl = useRef<YTPlayer | null>(null);
+  const [ready, setReady] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [pos, setPos] = useState(song.start);
+  const [blocked, setBlocked] = useState(false);
+  useEffect(() => {
+    if (!enabled) return;
+    let off = false, poll = 0, began = false;
+    const el = document.createElement("div");
+    host.current?.appendChild(el);
+    setReady(false); setPlaying(false); setPos(song.start); setBlocked(false);
+    const stopPoll = () => { window.clearInterval(poll); poll = 0; };
+    const finish = () => {
+      stopPoll();
+      try { ctl.current?.pauseVideo(); ctl.current?.seekTo(song.start, true); ctl.current?.pauseVideo(); } catch { /* ignore */ }
+      setPlaying(false); setPos(song.start);
+    };
+    const startPoll = () => {
+      stopPoll();
+      poll = window.setInterval(() => {
+        let t = 0;
+        try { t = ctl.current?.getCurrentTime() ?? 0; } catch { return; }
+        if (t >= song.end) { finish(); return; }
+        if (t >= song.start) setPos(t);
+      }, 250);
+    };
+    youtubeApi().then((api) => {
+      if (off) return;
+      const p: YTPlayer = new api.Player(el, {
+        width: 200, height: 200, videoId: song.id,
+        playerVars: { start: Math.floor(song.start), playsinline: 1, controls: 0, rel: 0, modestbranding: 1, disablekb: 1, fs: 0, iv_load_policy: 3 },
+        events: {
+          onReady: () => {
+            if (off) return;
+            ctl.current = p; setReady(true);
+            if (autoPlay) {
+              try { p.playVideo(); } catch { /* the Play button below still works */ }
+              // Nothing playing after a few seconds means the browser refused to autoplay: show the "Tap to play song" button.
+              window.setTimeout(() => { if (!off && !began) setBlocked(true); }, 4000);
+            }
+          },
+          onStateChange: (e: { data: number }) => {
+            if (off) return;
+            if (e.data === 1) { began = true; setBlocked(false); setPlaying(true); startPoll(); }  // playing
+            else if (e.data === 2) { setPlaying(false); stopPoll(); }                              // paused
+            else if (e.data === 0) { finish(); }                                                  // ended
+          },
+        },
+      });
+    }).catch(() => { if (autoPlay) setBlocked(true); });
+    return () => {
+      off = true; stopPoll();
+      try { ctl.current?.destroy(); } catch { /* already gone */ }
+      ctl.current = null; el.remove();
+    };
+  }, [song.id, song.start, song.end, autoPlay, enabled]);
+  const toggle = () => {
+    const c = ctl.current;
+    if (!c) return;
+    setBlocked(false);
+    try {
+      if (playing) { c.pauseVideo(); return; }
+      if (!(pos > song.start + 0.5 && pos < song.end - 1)) c.seekTo(song.start, true); // not paused inside the clip: begin at the start
+      c.playVideo();
+    } catch { setBlocked(true); }
+  };
+  return { host, ready, playing, pos, toggle, blocked, preview: false, dbg: "" };
+}
+
 const WAVE = "M0 12 Q4 2 8 12 T16 12 T24 12 T32 12 T40 12 T48 12 T56 12 T64 12 T72 12 T80 12 T88 12 T96 12";
 
 /** The song card: a small "Spotify" link on top, then the music ribbon (note icon, wave, play button) and a thin progress line. */
 export default function SongBar({ song, className = "", autoPlay = false }: { song: SongClip; className?: string; autoPlay?: boolean }) {
-  const { host, ready, playing, pos, toggle, blocked, preview, dbg } = useClip(song, autoPlay);
+  const isYt = song.src === "youtube";
+  const sp = useClip(song, autoPlay, !isYt);
+  const yt = useYouTubeClip(song, autoPlay, isYt);
+  const { host, ready, playing, pos, toggle, blocked, preview, dbg } = isYt ? yt : sp;
   const frac = clipProgress(song, pos);
-  const cover = song.cover;
+  const cover = song.cover || (isYt ? `https://i.ytimg.com/vi/${song.id}/mqdefault.jpg` : undefined);
   const [coverBad, setCoverBad] = useState(false);
   return (
     <div className={`w-full ${className}`}>
@@ -163,9 +264,9 @@ export default function SongBar({ song, className = "", autoPlay = false }: { so
         </button>
       )}
       <div className="mb-1.5 flex justify-end">
-        <a href={`https://open.spotify.com/track/${song.id}`} target="_blank" rel="noopener noreferrer"
+        <a href={isYt ? `https://www.youtube.com/watch?v=${song.id}` : `https://open.spotify.com/track/${song.id}`} target="_blank" rel="noopener noreferrer"
           className="press inline-flex min-h-9 items-center gap-1.5 rounded-full border border-blush-300 bg-white/80 px-3 text-xs font-bold text-blush-700 hover:bg-blush-100">
-          <MusicIcon className="h-4 w-4" />Spotify
+          <MusicIcon className="h-4 w-4" />{isYt ? "YouTube" : "Spotify"}
         </a>
       </div>
       <div className="rounded-full border-2 border-blush-300 bg-gradient-to-r from-blush-100 via-blush-50 to-lilac-100 p-1.5 shadow-md shadow-blush-300/30">
@@ -189,11 +290,11 @@ export default function SongBar({ song, className = "", autoPlay = false }: { so
         </div>
       </div>
       <div className="mx-4 mt-1.5 h-1 overflow-hidden rounded-full bg-blush-100"><div className="h-full rounded-full bg-blush-500 transition-[width] duration-300" style={{ width: `${frac * 100}%` }} /></div>
-      <p className="mt-1 text-center text-[11px] text-ink/50">{fmtTime(song.start)} – {fmtTime(song.end)}</p>
+      <p className="mt-1 text-center text-[11px] text-ink/50">{preview ? "Preview" : `${fmtTime(song.start)} – ${fmtTime(song.end)}`}</p>
       {dbg && <p className="mt-1 break-all rounded bg-ink/90 p-1 text-center font-mono text-[10px] text-white">{dbg}</p>}
-      {preview && <p role="note" className="mt-1 text-center text-[11px] text-ink/60">Spotify is playing a 30-second preview. Log in to Spotify in this browser to hear the chosen part.</p>}
+      {preview && <p role="note" className="mt-1 text-center text-[11px] text-ink/60">Spotify is playing a short preview of its own choice. Log in to Spotify in this browser to hear the part picked for you.</p>}
       {/* The player itself stays out of sight; it only makes the sound. */}
-      <div ref={host} aria-hidden="true" className="pointer-events-none fixed -left-[400px] top-0 h-20 w-[300px] overflow-hidden opacity-0" />
+      <div ref={host} aria-hidden="true" className={`pointer-events-none fixed -left-[400px] top-0 overflow-hidden opacity-0 ${isYt ? "h-[200px] w-[200px]" : "h-20 w-[300px]"}`} />
     </div>
   );
 }
