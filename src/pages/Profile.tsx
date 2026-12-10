@@ -1,5 +1,7 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Gate from "../components/Gate";
+import { FollowListModal } from "../components/PeopleList";
+import PostedList from "../components/PostedList";
 import { GiftArt, type DesignId } from "../components/gifts";
 import { GearIcon, LinesIcon, LinkIcon, LockIcon, PencilIcon, UserIcon } from "../components/icons";
 import { Button, ButtonLink, Card, HeartIcon, Modal, SelectField, Sparkle, TextArea, TextField, Toggle } from "../components/ui";
@@ -9,7 +11,7 @@ import { toJpeg } from "../lib/photo";
 import { nicknameError, validSocialUrl } from "../lib/validate";
 
 const GENDERS = ["Prefer not to say", "Female", "Male", "Non-binary", "Other"];
-const tabs = ["All", "Sent", "Received", "Links"] as const;
+const tabs = ["All", "Sent", "Received", "Posted", "Links"] as const;
 type Tab = (typeof tabs)[number];
 
 export default function Profile() {
@@ -20,7 +22,8 @@ function View({ me }: { me: Me }) {
   const [tab, setTab] = useState<Tab>("All");
   const [editing, setEditing] = useState(false);
   const [photos, setPhotos] = useState(false);
-  const stats = useLoad<{ sent: number; received: number; chats: number }>("/api/me/stats");
+  const [list, setList] = useState<"" | "followers" | "following">("");
+  const stats = useLoad<{ sent: number; received: number; chats: number; following: number; followers: number; stories: number }>("/api/me/stats");
   const num = (n?: number) => (n === undefined ? "–" : String(n));
   const links = [["Facebook", me.facebook], ["Instagram", me.instagram], ["TikTok", me.tiktok]].filter(([, v]) => v);
 
@@ -61,15 +64,18 @@ function View({ me }: { me: Me }) {
           <p className="text-sm text-ink/60">@{me.username}</p>
         </div>
 
-        {/* stats */}
-        <dl className="mx-auto mt-4 grid max-w-xs grid-cols-3 divide-x divide-blush-100 text-center">
-          {[["Sent", stats.data?.sent], ["Received", stats.data?.received], ["Chats", stats.data?.chats]].map(([label, n]) => (
-            <div key={label as string} className="px-2">
-              <dd className="text-lg font-bold text-blush-700">{num(n as number | undefined)}</dd>
-              <dt className="text-xs text-ink/60">{label as string}</dt>
-            </div>
-          ))}
-        </dl>
+        {/* stats: Following, Followers, and a third number that flickers between Send and Stories */}
+        <div className="mx-auto mt-4 grid max-w-xs grid-cols-3 divide-x divide-blush-100 text-center">
+          <button type="button" onClick={() => setList("following")} className="press px-2" aria-label={`Following ${num(stats.data?.following)}. See who you follow`}>
+            <span className="block text-lg font-bold text-blush-700">{num(stats.data?.following)}</span>
+            <span className="block text-xs text-ink/60">Following</span>
+          </button>
+          <button type="button" onClick={() => setList("followers")} className="press px-2" aria-label={`Followers ${num(stats.data?.followers)}. See your followers`}>
+            <span className="block text-lg font-bold text-blush-700">{num(stats.data?.followers)}</span>
+            <span className="block text-xs text-ink/60">Followers</span>
+          </button>
+          <FlickerStat sent={stats.data?.sent} stories={stats.data?.stories} />
+        </div>
 
         {/* buttons */}
         <div className="mt-5 flex gap-2">
@@ -77,7 +83,7 @@ function View({ me }: { me: Me }) {
           <ButtonLink to="/send?m=gift" variant="outline" className="flex-1">Send a secret</ButtonLink>
           <Link to="/settings" aria-label="Settings" className="press grid h-11 w-11 shrink-0 place-items-center rounded-full border-2 border-blush-300 bg-white/70 text-blush-700 hover:bg-blush-100"><GearIcon className="h-5 w-5" /></Link>
         </div>
-        <p className="mt-3 flex items-center justify-center gap-1.5 text-xs text-ink/60"><LockIcon className="h-3.5 w-3.5" /> Only you can see your profile.</p>
+        <p className="mt-3 flex items-center justify-center gap-1.5 text-xs text-ink/60"><LockIcon className="h-3.5 w-3.5" /> People can see your nickname, bio and hobbies, and your social links if they are on. Gender and photos stay private.</p>
 
         {/* tabs */}
         <div role="tablist" aria-label="Profile sections" className="mt-5 flex gap-1 overflow-x-auto">
@@ -92,13 +98,33 @@ function View({ me }: { me: Me }) {
           {tab === "All" && links.length > 0 && <LinkCard links={links} />}
           {tab === "Links" && (links.length ? <LinkCard links={links} /> : <Empty text="No social links yet. Add them with Edit profile." />)}
           {tab === "Sent" && <GiftList path="/api/sent" empty="You haven't sent a gift from this account yet." open={(i) => `/chat/${i.id}`} line={(i) => `To ${i.to ?? ""}`} />}
+          {tab === "Posted" && <PostedList username={me.username} />}
           {tab === "Received" && <GiftList path="/api/inbox" empty="Nothing here yet. Gifts sent to your username show up here." open={(i) => `/gift/${i.id}`} line={(i) => i.title ?? ""} />}
         </div>
       </div>
 
       {editing && <EditForm me={me} onClose={() => setEditing(false)} />}
+      {list && <FollowListModal username={me.username} kind={list} onClose={() => setList("")} />}
       {photos && <PhotoModal me={me} onClose={() => setPhotos(false)} />}
     </div>
+  );
+}
+
+/** The third profile number. It flickers: Send for a few seconds, then Stories, and back. Tap it to switch right away. */
+function FlickerStat({ sent, stories }: { sent?: number; stories?: number }) {
+  const [showStories, setShowStories] = useState(false);
+  useEffect(() => {
+    const t = window.setInterval(() => setShowStories((v) => !v), 3000);
+    return () => window.clearInterval(t);
+  }, []);
+  const n = showStories ? stories : sent;
+  return (
+    <button type="button" onClick={() => setShowStories((v) => !v)} className="press px-2" aria-label={`Send ${sent ?? 0}, Stories ${stories ?? 0}. Tap to switch`}>
+      <span key={showStories ? "s" : "t"} className="a-fade block">
+        <span className="block text-lg font-bold text-blush-700">{n === undefined ? "–" : n}</span>
+        <span className="block text-xs text-ink/60">{showStories ? "Stories" : "Send"}</span>
+      </span>
+    </button>
   );
 }
 

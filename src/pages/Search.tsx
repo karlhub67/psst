@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { GiftArt, designKind, designs, type DesignId } from "../components/gifts";
 import PasswordModal from "../components/PasswordModal";
 import PageBar from "../components/PageBar";
+import PeopleResults from "../components/PeopleList";
 import SearchBox from "../components/SearchBox";
 import { FunnelIcon, LockIcon } from "../components/icons";
 import { Button, Modal, SelectField, TextField, Toggle } from "../components/ui";
@@ -10,7 +11,7 @@ import { navigate, useSearch } from "../lib/router";
 import { categories } from "../lib/sample";
 import { tokenize } from "../lib/validate";
 
-type Result = { design: DesignId; name: string; locked: boolean; ref: string };
+type Result = { design: DesignId; name: string; locked: boolean; ref: string; kind?: "card" | "ultimate" };
 type Found = { results: Result[]; more: boolean; page: number };
 type State = { status: "idle" | "loading" | "done" | "error"; results: Result[]; error: string; more: boolean; page: number; loadingMore: boolean };
 const FILTERS = ["topic", "category", "design", "platform", "handle", "connected"] as const;
@@ -21,6 +22,7 @@ export default function Search() {
   const search = useSearch();
   const params = new URLSearchParams(search);
   const q = (params.get("q") ?? "").trim();
+  const tab: "gift" | "people" = params.get("tab") === "people" ? "people" : "gift"; // Gift and People, like the FYP / Story tabs on Home
   const [st, setSt] = useState<State>({ status: "idle", results: [], error: "", more: false, page: 0, loadingMore: false });
   const [filtering, setFiltering] = useState(false);
   const [pw, setPw] = useState<string | null>(null); // reference of the password gift being opened
@@ -36,6 +38,7 @@ export default function Search() {
   };
   useEffect(() => {
     const p = new URLSearchParams(search);
+    if (p.get("tab") === "people") return; // the People tab does its own searching
     const term = (p.get("q") ?? "").trim();
     if (!tokenize(term).some((t) => t.length >= 3)) {
       setSt({ status: "error", results: [], error: term ? "Type at least 3 letters of a name or keyword." : "Type a name or keyword in the search box.", more: false, page: 0, loadingMore: false });
@@ -60,7 +63,7 @@ export default function Search() {
     } catch (e) { setSt((x) => ({ ...x, loadingMore: false, error: e instanceof ApiError ? e.message : "Couldn't load more." })); }
   };
 
-  /** A gift without a password opens right away, for anyone. One with a password asks for it first (the server checks it). */
+  /** Public gifts always have a password, so tapping one asks for it first (the server checks it). */
   const openResult = (ref: string, locked: boolean) => { if (locked) setPw(ref); else navigate(`/gift/${ref}`); };
 
   const random = async () => {
@@ -68,6 +71,8 @@ export default function Search() {
     try { const r = await api<{ ref: string; locked: boolean }>("/api/random"); setRnd({ busy: false, error: "" }); openResult(r.ref, r.locked); }
     catch (e) { setRnd({ busy: false, error: e instanceof ApiError ? e.message : "Couldn't pick one. Try again." }); }
   };
+
+  const switchTab = (t: "gift" | "people") => navigate(`/search?${new URLSearchParams(t === "people" ? { q, tab: "people" } : { q })}`, { replace: true });
 
   const apply = (filters: Record<string, string>) => {
     const p = new URLSearchParams();
@@ -80,14 +85,25 @@ export default function Search() {
     <>
     <PageBar to="/">
       <SearchBox className="min-w-0 flex-1" />
-      <button type="button" onClick={() => setFiltering(true)} aria-label={active ? `Filters (${active} on)` : "Filters"}
+      {tab === "gift" && <button type="button" onClick={() => setFiltering(true)} aria-label={active ? `Filters (${active} on)` : "Filters"}
         className="press relative grid h-11 w-11 shrink-0 place-items-center rounded-full border-2 border-blush-300 bg-white text-blush-700 hover:bg-blush-100">
         <FunnelIcon />
         {active > 0 && <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-blush-500 px-1 text-xs font-bold text-white">{active}</span>}
-      </button>
+      </button>}
     </PageBar>
     <div className="mx-auto max-w-2xl px-4 py-4">
-      <div className="mt-5 space-y-3" aria-live="polite">
+      {/* Same look as the FYP / Story tabs: the current one is bold with a bar under it. */}
+      <div role="tablist" aria-label="Search" className="flex justify-center gap-10">
+        {([["gift", "Gift"], ["people", "People"]] as const).map(([id, label]) => (
+          <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => switchTab(id)}
+            className={`press relative min-h-10 px-1 text-base font-bold ${tab === id ? "text-ink" : "text-ink/45"}`}>
+            {label}
+            <span className={`absolute inset-x-0 bottom-0 mx-auto h-0.5 rounded-full bg-blush-500 transition-all ${tab === id ? "w-6" : "w-0"}`} />
+          </button>
+        ))}
+      </div>
+      {tab === "people" && <PeopleResults q={q} />}
+      {tab === "gift" && <div className="mt-5 space-y-3" aria-live="polite">
         {st.status === "loading" && (
           <div role="status" className="a-fade flex items-center justify-center gap-3 rounded-3xl bg-white/70 p-8 text-ink/70">
             <span className="h-5 w-5 animate-spin rounded-full border-2 border-blush-300 border-t-blush-500" aria-hidden="true" /> Searching…
@@ -107,7 +123,7 @@ export default function Search() {
             <div className="min-w-0 flex-1">
               <p className="break-words font-semibold leading-snug">Message for {r.name}</p>
               <p className="mt-0.5 flex items-center gap-1 text-xs text-ink/60">
-                {designKind(r.design) === "envelope" ? "Confession card" : "Gift"}{r.locked && <><span aria-hidden="true">·</span><LockIcon className="h-3.5 w-3.5" />Password</>}
+                {r.kind === "ultimate" ? "Ultimate Gift" : designKind(r.design) === "envelope" ? "Confession card" : "Gift"}{r.locked && <><span aria-hidden="true">·</span><LockIcon className="h-3.5 w-3.5" />Password</>}
               </p>
             </div>
             <Button onClick={() => openResult(r.ref, r.locked)}>Open</Button>
@@ -123,7 +139,7 @@ export default function Search() {
           {rnd.error && <p role="alert" className="mt-1 text-xs font-medium text-red-700">{rnd.error}</p>}
         </div>
 
-      </div>
+      </div>}
 
       {filtering && <FilterModal params={params} onClose={() => setFiltering(false)} onSave={(f) => { setFiltering(false); apply(f); }} />}
       {pw && <PasswordModal giftRef={pw} onClose={() => setPw(null)} />}

@@ -44,3 +44,22 @@ The public Home feed. All tables are created by `ensureSchema` on the first requ
 | `post_reports` | `post_id`, `comment_id`, `who`, `reason`, `created_at` | One report per person per item. 3 different reporters hide it. |
 
 Usernames: unique, 8-20 characters, `a-z` and `0-9` only, starting with a letter, stored lowercase. Nicknames (`users.display_name`): 8-20 characters. Older, shorter names keep working; the new rules apply to new accounts and to nickname changes.
+
+## Migration 0006 (`migrations/0006_social_media.sql`)
+
+Follows, the Ultimate Gift, and post / story edits. Everything only **adds** tables or columns, so nothing existing breaks. The Worker creates
+them itself on its first request (`ensureSchema`), you do not have to run the file.
+
+| Table / column | Notes |
+|---|---|
+| `follows` (`follower_id`, `followee_id`, `created_at`) | One row per follow. The primary key makes a double follow impossible. Deleted with the account. |
+| `media` (`id` `m_…`, `owner_id`, `gift_id`, `kind`, `mime`, `size`, `chunks`, `got`, `created_at`) | A photo, video or voice note of an Ultimate Gift. `gift_id` stays `NULL` until the gift is sent; unattached uploads older than a day are deleted on the next upload. |
+| `media_chunks` (`media_id`, `n`, `data`) | The file in ~384 KB pieces, stored as base64 text. D1 has no file storage and R2 needs a card, so the pieces live here. The browser rejoins them to play them. |
+| `gifts.kind` | `card` (a Confession / Gift) or `ultimate`. |
+| `gifts.pages_enc` | AES-GCM encrypted JSON of an Ultimate Gift's pages (text, theme, file list). Same key as the rest of the gift. |
+| `posts.edited_at`, `stories.edited_at` | `0` = never edited. Drives the "- Edited" mark next to the nickname. |
+
+Limits (all in `worker/lib/api.ts`): 2 to 200 pages, 600 characters per page, 4 files per page, 40 files and 60 MB per gift, 300 MB per account.
+One photo up to 1.5 MB (the browser shrinks it first), one voice note up to 3 MB (about 90 s), one video up to 15 MB.
+Photos, videos and voice notes are **not** encrypted at rest (only the pages are); they are only handed out through `/api/ref/<ref>/media`,
+which runs the same link and password checks as the gift itself.

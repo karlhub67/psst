@@ -30,6 +30,7 @@ export default function Create() {
   const kind = q.get("k");
 
   if (mode === "gift") return <Send />;
+  if (mode === "ultimate") return <Send ultimate />;
 
   if (mode === "post" && (kind === "text" || kind === "note"))
     return <div className="mx-auto max-w-xl"><PageBar title={kind === "note" ? "New note" : "New text post"} to="/send?m=post" /><div className="px-4 py-4"><PostComposer kind={kind} /></div></div>;
@@ -55,6 +56,7 @@ export default function Create() {
       <p className="mt-1 text-sm text-ink/70">What would you like to make?</p>
       <div className="mt-4 space-y-3">
         <Choice to="/send?m=gift" icon={<GiftIcon className="h-7 w-7" />} title="Confession / Gift" text="Send a secret card or gift, with an optional song." badge={loadDraft() ? "Draft in progress" : undefined} />
+        <Choice to="/send?m=ultimate" icon={<GiftIcon className="h-7 w-7" />} title="Ultimate Gift" text="Pages of photos, video and voice notes, read like Spotify Wrapped. 2 or more pages." badge="New" />
         <Choice to="/send?m=post" icon={<PencilIcon className="h-7 w-7" />} title="Post" text="Share a Text, a Note or a Story." />
       </div>
     </div>

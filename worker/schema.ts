@@ -80,6 +80,18 @@ export const SCHEMA: string[] = [
   `CREATE INDEX IF NOT EXISTS story_comments_user ON story_comments(user_id)`,
   `CREATE TABLE IF NOT EXISTS story_reports (
     story_id TEXT NOT NULL, who TEXT NOT NULL, reason TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (story_id, who))`,
+  // ---- migrations/0006_social_media.sql ----
+  // Follows: one row per (follower, followed person). The primary key makes a double follow impossible.
+  `CREATE TABLE IF NOT EXISTS follows (follower_id TEXT NOT NULL, followee_id TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (follower_id, followee_id))`,
+  `CREATE INDEX IF NOT EXISTS follows_followee ON follows(followee_id, created_at)`,
+  // Ultimate Gift media (photos, videos, voice recordings). D1 has no big-file storage, so every file is cut into base64 chunks
+  // (about 500 KB each) in media_chunks. gift_id stays NULL until the gift is created (upload first, attach on send).
+  `CREATE TABLE IF NOT EXISTS media (
+    id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, gift_id TEXT, kind TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL,
+    chunks INTEGER NOT NULL, got INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS media_gift ON media(gift_id)`,
+  `CREATE INDEX IF NOT EXISTS media_owner ON media(owner_id, created_at)`,
+  `CREATE TABLE IF NOT EXISTS media_chunks (media_id TEXT NOT NULL, n INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (media_id, n))`,
 ];
 
 /**
@@ -96,4 +108,11 @@ export const COLUMNS: { table: string; column: string; ddl: string }[] = [
   { table: "gifts", column: "pw_hint_enc", ddl: "ALTER TABLE gifts ADD COLUMN pw_hint_enc TEXT NOT NULL DEFAULT ''" },
   { table: "gifts", column: "pw_hash", ddl: "ALTER TABLE gifts ADD COLUMN pw_hash TEXT NOT NULL DEFAULT ''" },
   { table: "gifts", column: "pw_salt", ddl: "ALTER TABLE gifts ADD COLUMN pw_salt TEXT NOT NULL DEFAULT ''" },
+  // ---- migrations/0006_social_media.sql ----
+  // kind: 'card' (a Confession / Gift) or 'ultimate' (an Ultimate Gift). pages_enc: AES-GCM JSON of an Ultimate Gift's pages.
+  { table: "gifts", column: "kind", ddl: "ALTER TABLE gifts ADD COLUMN kind TEXT NOT NULL DEFAULT 'card'" },
+  { table: "gifts", column: "pages_enc", ddl: "ALTER TABLE gifts ADD COLUMN pages_enc TEXT NOT NULL DEFAULT ''" },
+  // Time of the last edit (0 = never edited). Shown as "Edited" next to the nickname.
+  { table: "posts", column: "edited_at", ddl: "ALTER TABLE posts ADD COLUMN edited_at INTEGER NOT NULL DEFAULT 0" },
+  { table: "stories", column: "edited_at", ddl: "ALTER TABLE stories ADD COLUMN edited_at INTEGER NOT NULL DEFAULT 0" },
 ];

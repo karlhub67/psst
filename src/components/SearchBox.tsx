@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { navigate, usePath, useSearch } from "../lib/router";
 import { SearchIcon } from "./icons";
 
-const FILTER_KEYS = ["category", "design", "topic", "platform", "handle", "connected"];
+const FILTER_KEYS = ["category", "design", "topic", "platform", "handle", "connected", "tab"];
 
 /** Search field. Enter or the button opens the results page (/search?q=...). Filters are kept when searching again from the results page. */
 export default function SearchBox({ autoFocus = false, onDone, className = "" }: { autoFocus?: boolean; onDone?: () => void; className?: string }) {

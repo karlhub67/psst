@@ -19,6 +19,7 @@ type GiftRow = {
   searchable: number; meta_enc: string; title_enc: string; message_enc: string; hint_enc: string; status: string;
   closed: number; blocked: number; r_seen: number; s_seen: number; created_at: number; opened_at: number | null;
   pw_type_enc: string; pw_hint_enc: string; pw_hash: string; pw_salt: string;
+  kind: string; pages_enc: string;
 };
 
 const DESIGNS = ["pink-box", "purple-box", "white-envelope", "heart-envelope", "rose-letter", "mystery-package"];
@@ -46,6 +47,23 @@ const MAX_STORY_TITLE = 80;
 const MAX_STORY_PAGE = 800;
 const MAX_STORY_PAGES = 30;
 const STORY_PAGE_SIZE = 6;
+// Ultimate Gift (pages with photos, video and voice). "Unlimited" pages in practice means up to MAX_BIG_PAGES, because every page
+// is kept in the database. Media lives in D1 as base64 chunks (there is no card-free file storage on Cloudflare's free plan).
+const MIN_BIG_PAGES = 2;
+const MAX_BIG_PAGES = 200;
+const MAX_BIG_TEXT = 600;
+const MAX_PAGE_MEDIA = 4;
+const MAX_GIFT_MEDIA = 40;
+const MAX_GIFT_MEDIA_BYTES = 60_000_000;
+const MAX_USER_MEDIA_BYTES = 300_000_000;
+const MEDIA_CHUNK = 384 * 1024; // raw bytes per chunk (about 512 KB as base64, well under D1's 2 MB row limit)
+const MEDIA_LIMITS: Record<string, { max: number; mimes: string[] }> = {
+  image: { max: 1_500_000, mimes: ["image/jpeg"] },
+  audio: { max: 3_000_000, mimes: ["audio/webm", "audio/ogg", "audio/mp4", "audio/mpeg", "audio/wav", "audio/x-m4a", "audio/aac"] },
+  video: { max: 15_000_000, mimes: ["video/mp4", "video/webm", "video/quicktime"] },
+};
+const USER_PAGE = 10;
+const USER_MAX_PAGES = 5;
 
 class HttpError extends Error {
   status: number;
@@ -144,7 +162,7 @@ async function buildTerms(env: Env, groups: { words: string[]; src: "n" | "k" }[
 }
 
 type SearchInput = { tokens: string[]; topic: string[]; category: string; design: string; handle: { platform: string; h: string } | null; who: string | null; connected: { nameWords: string[]; handles: { platform: string; h: string }[] } | null };
-type Hit = { id: string; design: string; meta_enc: string; pw_hash: string };
+type Hit = { id: string; design: string; meta_enc: string; pw_hash: string; kind?: string };
 const SEARCH_PAGE = 10;
 const SEARCH_MAX_PAGES = 5; // 50 results at most per search, so the list can't be used to walk through every public gift
 
@@ -183,7 +201,7 @@ async function findGifts(env: Env, q: SearchInput, prefix: boolean, offset: numb
     for (const hd of q.connected.handles) { ors.push("EXISTS (SELECT 1 FROM gift_socials cs WHERE cs.gift_id = g.id AND cs.platform = ? AND cs.h = ?)"); args.push(hd.platform, hd.h); }
     where.push(ors.length ? `(${ors.join(" OR ")})` : "0 = 1");
   }
-  const sql = `SELECT * FROM (SELECT g.id AS id, g.design AS design, g.meta_enc AS meta_enc, g.pw_hash AS pw_hash, g.created_at AS created_at, (${scoreParts.join(" + ")}) AS score FROM gifts g WHERE ${where.join(" AND ")}) WHERE score > 0 ORDER BY score DESC, created_at DESC LIMIT ${SEARCH_PAGE + 1} OFFSET ${offset}`;
+  const sql = `SELECT * FROM (SELECT g.id AS id, g.design AS design, g.meta_enc AS meta_enc, g.pw_hash AS pw_hash, g.kind AS kind, g.created_at AS created_at, (${scoreParts.join(" + ")}) AS score FROM gifts g WHERE ${where.join(" AND ")}) WHERE score > 0 ORDER BY score DESC, created_at DESC LIMIT ${SEARCH_PAGE + 1} OFFSET ${offset}`;
   return (await env.DB.prepare(sql).bind(...scoreArgs, ...args).all<Hit>()).results;
 }
 
@@ -560,6 +578,10 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         env.DB.prepare("DELETE FROM story_hearts WHERE user_id=?").bind(u.id),
         env.DB.prepare("DELETE FROM story_comments WHERE user_id=?").bind(u.id),
         env.DB.prepare("DELETE FROM story_reports WHERE who=?").bind(u.id),
+        env.DB.prepare("DELETE FROM follows WHERE follower_id=? OR followee_id=?").bind(u.id, u.id),
+        // Uploads that were never attached to a gift. Files inside gifts that were already sent stay, so the people who got them can still open them.
+        env.DB.prepare("DELETE FROM media_chunks WHERE media_id IN (SELECT id FROM media WHERE owner_id=? AND gift_id IS NULL)").bind(u.id),
+        env.DB.prepare("DELETE FROM media WHERE owner_id=? AND gift_id IS NULL").bind(u.id),
         env.DB.prepare("DELETE FROM users WHERE id=?").bind(u.id),
       ]);
       return json({ ok: true }, 200, { "set-cookie": sessionCookie("", 0) });
@@ -582,7 +604,72 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         sent: await n("SELECT COUNT(*) AS n FROM gifts WHERE sender_id = ?", u.id),
         received: await n("SELECT COUNT(*) AS n FROM gifts WHERE recipient_user_id = ?", u.id),
         chats: await n("SELECT COUNT(*) AS n FROM gifts g WHERE (g.sender_id = ? OR g.recipient_user_id = ?) AND EXISTS (SELECT 1 FROM messages m WHERE m.gift_id = g.id)", u.id, u.id),
+        following: await n("SELECT COUNT(*) AS n FROM follows WHERE follower_id = ?", u.id),
+        followers: await n("SELECT COUNT(*) AS n FROM follows WHERE followee_id = ?", u.id),
+        stories: await n("SELECT (SELECT COUNT(*) FROM posts WHERE user_id = ? AND hidden = 0) + (SELECT COUNT(*) FROM stories WHERE author_id = ? AND hidden = 0) AS n", u.id, u.id),
       });
+    }
+
+    // ----- Ultimate Gift uploads: photo (JPEG, shrunk in the browser), video, voice note. Cut into chunks, kept in D1. -----
+    if (p === "/api/media" && method === "POST") {
+      const u = need();
+      await rateKey(env, `media:${u.id}`, 80, 3600, "You added a lot of files. Try again in a little while.");
+      const b = await readJson(req);
+      const kind = typeof b.kind === "string" ? b.kind : "";
+      const lim = MEDIA_LIMITS[kind];
+      if (!lim) throw bad("Pick a photo, a video or a voice note.");
+      const mime = (typeof b.mime === "string" ? b.mime : "").split(";")[0].trim().toLowerCase();
+      if (!lim.mimes.includes(mime)) throw bad(kind === "image" ? "Photos must be JPEG." : kind === "video" ? "Use an MP4, WebM or MOV video." : "That voice note format isn't supported.");
+      const size = Number(b.size);
+      if (!Number.isInteger(size) || size < 1) throw bad("That file looks empty.");
+      if (size > lim.max) throw bad(`That ${kind === "audio" ? "voice note" : kind} is too big (up to ${Math.round(lim.max / 1_000_000)} MB).`);
+      // Uploads that never became part of a gift are removed after a day.
+      const old = Date.now() - 86_400_000;
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM media_chunks WHERE media_id IN (SELECT id FROM media WHERE gift_id IS NULL AND created_at < ?)").bind(old),
+        env.DB.prepare("DELETE FROM media WHERE gift_id IS NULL AND created_at < ?").bind(old),
+      ]);
+      const used = (await env.DB.prepare("SELECT COALESCE(SUM(size),0) AS n FROM media WHERE owner_id = ?").bind(u.id).first<{ n: number }>())?.n ?? 0;
+      if (used + size > MAX_USER_MEDIA_BYTES) throw new HttpError(409, "You've used up your storage for photos, videos and voice notes.");
+      const chunks = Math.ceil(size / MEDIA_CHUNK);
+      const id = randomToken("m", 16);
+      await env.DB.prepare("INSERT INTO media(id,owner_id,gift_id,kind,mime,size,chunks,got,created_at) VALUES(?,?,NULL,?,?,?,?,0,?)").bind(id, u.id, kind, mime, size, chunks, Date.now()).run();
+      return json({ id, chunks, chunkSize: MEDIA_CHUNK }, 201);
+    }
+    if ((m = p.match(/^\/api\/media\/(m_[A-Za-z0-9_-]{10,40})(?:\/chunk\/(\d{1,3}))?$/))) {
+      const u = need();
+      const mid = m[1];
+      const row = await env.DB.prepare("SELECT kind,size,chunks,got FROM media WHERE id = ? AND owner_id = ? AND gift_id IS NULL").bind(mid, u.id).first<{ kind: string; size: number; chunks: number; got: number }>();
+      if (!row) throw new HttpError(404, "That upload isn't available.");
+      if (m[2] === undefined && method === "DELETE") {
+        await env.DB.batch([env.DB.prepare("DELETE FROM media_chunks WHERE media_id = ?").bind(mid), env.DB.prepare("DELETE FROM media WHERE id = ?").bind(mid)]);
+        return json({ ok: true });
+      }
+      if (m[2] !== undefined && method === "POST") {
+        const n = Number(m[2]);
+        if (n >= row.chunks) throw bad("Unexpected part of the file.");
+        await rateKey(env, `chunk:${u.id}`, 400, 3600, "You uploaded a lot. Try again in a little while.");
+        const b = await readJson(req, 600_000);
+        const d = typeof b.d === "string" ? b.d : "";
+        if (!d || !/^[A-Za-z0-9+/]+={0,2}$/.test(d)) throw bad("That part of the file is damaged. Try again.");
+        const bytes = Math.floor((d.length * 3) / 4) - (d.endsWith("==") ? 2 : d.endsWith("=") ? 1 : 0);
+        const want = n === row.chunks - 1 ? row.size - MEDIA_CHUNK * (row.chunks - 1) : MEDIA_CHUNK;
+        if (bytes !== want) throw bad("That part of the file has the wrong size. Try again.");
+        if (n === 0) {
+          // Real files start with known bytes. Stops someone storing arbitrary data under a photo's name.
+          const head = Uint8Array.from(atob(d.slice(0, 16)), (c) => c.charCodeAt(0));
+          const at = (i: number) => head[i] ?? 0;
+          const ftyp = at(4) === 0x66 && at(5) === 0x74 && at(6) === 0x79 && at(7) === 0x70;
+          const ok = row.kind === "image" ? at(0) === 0xff && at(1) === 0xd8 && at(2) === 0xff
+            : row.kind === "video" ? ftyp || (at(0) === 0x1a && at(1) === 0x45 && at(2) === 0xdf && at(3) === 0xa3)
+            : ftyp || (at(0) === 0x1a && at(1) === 0x45 && at(2) === 0xdf && at(3) === 0xa3) || (at(0) === 0x4f && at(1) === 0x67 && at(2) === 0x67) || (at(0) === 0x52 && at(1) === 0x49 && at(2) === 0x46)
+              || (at(0) === 0x49 && at(1) === 0x44 && at(2) === 0x33) || (at(0) === 0xff && (at(1) & 0xe0) === 0xe0);
+          if (!ok) throw bad("That file doesn't look like a real " + (row.kind === "audio" ? "voice note" : row.kind) + ".");
+        }
+        await env.DB.prepare("INSERT OR REPLACE INTO media_chunks(media_id,n,data) VALUES(?,?,?)").bind(mid, n, d).run();
+        const got = (await env.DB.prepare("UPDATE media SET got = (SELECT COUNT(*) FROM media_chunks WHERE media_id = ?1) WHERE id = ?1 RETURNING got").bind(mid).first<{ got: number }>())?.got ?? 0;
+        return json({ got, done: got === row.chunks });
+      }
     }
 
     // ----- create a gift -----
@@ -590,7 +677,10 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       await rateLimit(env, req, "gift", user ? 20 : 10, 3600);
       const b = await readJson(req);
       const name = str(b.name, 80, "Recipient's name", true);
-      const message = str(b.message, 1500, "Message", true);
+      // An Ultimate Gift is pages of text, photos, video and voice. Its intro message is optional, and it needs an account (storage and abuse limits).
+      const ultimate = b.kind === "ultimate";
+      if (ultimate) need();
+      const message = str(b.message, 1500, "Message", !ultimate);
       const title = str(b.title, 60, "Title");
       const hint = str(b.hint, 120, "Hint");
       const hobbies = str(b.hobbies, 120, "Hobbies");
@@ -612,6 +702,47 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       if (hasPw && !(pwType && pwHint && pwAnswer)) throw bad("For a card password, fill in the type, the hint and the answer (or leave all three empty).");
       const pwNorm = hasPw ? normalizeAnswer(pwAnswer) : "";
       if (hasPw && !pwNorm) throw bad("The password answer needs at least one letter or number.");
+      // Public gifts can be found by anyone, so a password is required. Private (one person) and link-only gifts don't need one.
+      if (delivery === "search" && !hasPw) throw bad("A public gift needs a password, so only the right person can open it.");
+
+      // Ultimate Gift pages: text and/or up to 4 uploaded files per page. Files must be the caller's own, fully uploaded, and not used yet.
+      type BigPage = { t: string; c: number; m: { id: string; k: string; mime: string; size: number; chunks: number }[] };
+      const bigPages: BigPage[] = [];
+      let attachIds: string[] = [];
+      if (ultimate) {
+        const owner = need();
+        if (!Array.isArray(b.pages) || b.pages.length < MIN_BIG_PAGES) throw bad(`An Ultimate Gift needs at least ${MIN_BIG_PAGES} pages.`);
+        if (b.pages.length > MAX_BIG_PAGES) throw bad(`An Ultimate Gift can have up to ${MAX_BIG_PAGES} pages.`);
+        const wanted: string[] = [];
+        const draft = b.pages.map((x: unknown, i: number) => {
+          const o = (x && typeof x === "object" ? x : {}) as Record<string, unknown>;
+          const t = str(o.text, MAX_BIG_TEXT, `Page ${i + 1} text`);
+          const ids = Array.isArray(o.media) ? o.media.filter((v: unknown): v is string => typeof v === "string" && /^m_[A-Za-z0-9_-]{10,40}$/.test(v)) : [];
+          if (ids.length > MAX_PAGE_MEDIA) throw bad(`Page ${i + 1} can have up to ${MAX_PAGE_MEDIA} photos, videos or voice notes.`);
+          if (!t && ids.length === 0) throw bad(`Page ${i + 1} is empty.`);
+          const theme = typeof o.theme === "number" && Number.isInteger(o.theme) ? Math.min(7, Math.max(0, o.theme)) : i % 8;
+          wanted.push(...ids);
+          return { t, c: theme, ids };
+        });
+        if (new Set(wanted).size !== wanted.length) throw bad("A photo, video or voice note can only be used once.");
+        if (wanted.length > MAX_GIFT_MEDIA) throw bad(`An Ultimate Gift can have up to ${MAX_GIFT_MEDIA} photos, videos and voice notes in total.`);
+        const found = new Map<string, { id: string; kind: string; mime: string; size: number; chunks: number; got: number }>();
+        if (wanted.length) {
+          const rows = (await env.DB.prepare(`SELECT id,kind,mime,size,chunks,got FROM media WHERE owner_id = ? AND gift_id IS NULL AND id IN (${wanted.map(() => "?").join(",")})`)
+            .bind(owner.id, ...wanted).all<{ id: string; kind: string; mime: string; size: number; chunks: number; got: number }>()).results;
+          for (const r of rows) found.set(r.id, r);
+        }
+        let bytes = 0;
+        for (const id of wanted) {
+          const r = found.get(id);
+          if (!r) throw bad("One of your uploads expired or isn't available. Add it again.");
+          if (r.got !== r.chunks) throw bad("One of your uploads didn't finish. Add it again.");
+          bytes += r.size;
+        }
+        if (bytes > MAX_GIFT_MEDIA_BYTES) throw bad("The photos, videos and voice notes are too big in total. Remove a few.");
+        for (const d of draft) bigPages.push({ t: d.t, c: d.c, m: d.ids.map((id) => { const r = found.get(id)!; return { id, k: r.kind, mime: r.mime, size: r.size, chunks: r.chunks }; }) });
+        attachIds = wanted;
+      }
 
       // Optional song clip: a Spotify track id plus a start and end in seconds. The clip may be at most 45 seconds long.
       let song: { id: string; start: number; end: number; title: string; cover?: string; src?: "youtube" } | null = null;
@@ -650,12 +781,13 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       const sToken = randomToken("s", 24);
             const K = env.APP_ENCRYPTION_KEY;
       const stmts = [
-        env.DB.prepare("INSERT INTO gifts(id,sender_id,recipient_user_id,access_hash,sender_hash,claim_hash,design,category,delivery,searchable,meta_enc,title_enc,message_enc,hint_enc,created_at,pw_type_enc,pw_hint_enc,pw_hash,pw_salt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        env.DB.prepare("INSERT INTO gifts(id,sender_id,recipient_user_id,access_hash,sender_hash,claim_hash,design,category,delivery,searchable,meta_enc,title_enc,message_enc,hint_enc,created_at,pw_type_enc,pw_hint_enc,pw_hash,pw_salt,kind,pages_enc) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
           .bind(id, user?.id ?? null, recipientId, await hmacHex(env.SESSION_SECRET, "access:" + rToken), await hmacHex(env.SESSION_SECRET, "sender:" + sToken),
             null, design, category, delivery, delivery === "search" ? 1 : 0,
             await encrypt(K, JSON.stringify({ name, birthday, ...soc, ...(song ? { song } : {}) })), await encrypt(K, title), await encrypt(K, message), await encrypt(K, hint), Date.now(),
-            await encrypt(K, pwType), await encrypt(K, pwHint), pw.hash, pw.salt),
+            await encrypt(K, pwType), await encrypt(K, pwHint), pw.hash, pw.salt, ultimate ? "ultimate" : "card", ultimate ? await encrypt(K, JSON.stringify(bigPages)) : ""),
       ];
+      if (attachIds.length) stmts.push(env.DB.prepare(`UPDATE media SET gift_id = ? WHERE id IN (${attachIds.map(() => "?").join(",")})`).bind(id, ...attachIds));
       // Searchable gifts: keep only a keyed hash of each normalized social handle, for the exact-match search filter.
       if (delivery === "search") {
         for (const site of Object.keys(HOSTS) as Site[]) {
@@ -671,14 +803,14 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       }
       await env.DB.batch(stmts);
       return json({
-        id,
+        id, kind: ultimate ? "ultimate" : "card",
         recipientPath: delivery === "user" ? null : `/gift/${rToken}`,
         senderPath: `/chat/${sToken}`,
       }, 201);
     }
 
     // ----- one gift / thread, by ref -----
-    if ((m = p.match(/^\/api\/ref\/([^/]+)\/([a-z]+)(?:\/(\d+))?(?:\/([a-z]+))?$/))) {
+    if ((m = p.match(/^\/api\/ref\/([^/]+)\/([a-z]+)(?:\/(\d+))?(?:\/([a-z0-9]+))?$/))) {
       const [, rawRef, action, midRaw, sub] = m;
       const hit = await resolveRef(env, user, rawRef);
       if (!hit) throw new HttpError(404, "That gift isn't available. Check the link.");
@@ -714,7 +846,7 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
           }
         }
         // The category is part of the card, so it stays hidden until the card is unlocked.
-        return json({ role, owner, design: gift.design, category: passwordRequired || locked ? "" : gift.category, status: gift.status, closed: !!gift.closed, passwordRequired, password, locked, attemptsLeft }, 200, hdr);
+        return json({ role, owner, kind: gift.kind, design: gift.design, category: passwordRequired || locked ? "" : gift.category, status: gift.status, closed: !!gift.closed, passwordRequired, password, locked, attemptsLeft }, 200, hdr);
       }
 
       if (action === "unlock" && method === "POST") {
@@ -757,7 +889,25 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         if (gift.status === "sealed" && !owner) await env.DB.prepare("UPDATE gifts SET status='opened', opened_at=? WHERE id=?").bind(Date.now(), gift.id).run();
         let song: unknown = null;
         try { song = (JSON.parse(await decrypt(K, gift.meta_enc)) as { song?: unknown }).song ?? null; } catch { /* no song */ }
-        return json({ title: await decrypt(K, gift.title_enc), message: await decrypt(K, gift.message_enc), hint: await decrypt(K, gift.hint_enc), category: gift.category, design: gift.design, song });
+        let pages: unknown[] = [];
+        if (gift.kind === "ultimate" && gift.pages_enc) {
+          try {
+            pages = (JSON.parse(await decrypt(K, gift.pages_enc)) as { t: string; c: number; m: unknown[] }[]).map((pg) => ({ text: pg.t, theme: pg.c, media: pg.m }));
+          } catch { /* unreadable pages: shown as an empty gift */ }
+        }
+        return json({ kind: gift.kind, pages, title: await decrypt(K, gift.title_enc), message: await decrypt(K, gift.message_enc), hint: await decrypt(K, gift.hint_enc), category: gift.category, design: gift.design, song });
+      }
+
+      // One chunk (about 512 KB, base64) of a photo, video or voice note of an Ultimate Gift: /api/ref/<ref>/media?id=m_...&n=0
+      // The ref and password checks above already ran. The browser joins the chunks itself (the free plan gives a Worker only 10 ms of CPU).
+      if (action === "media" && method === "GET") {
+        if (gift.kind !== "ultimate") throw new HttpError(404, "Not found.");
+        const mid = url.searchParams.get("id") ?? "";
+        const n = Number(url.searchParams.get("n"));
+        if (!/^m_[A-Za-z0-9_-]{10,40}$/.test(mid) || !Number.isInteger(n) || n < 0 || n > 100) throw bad("Invalid file.");
+        const row = await env.DB.prepare("SELECT c.data AS d FROM media_chunks c JOIN media x ON x.id = c.media_id WHERE c.media_id = ? AND c.n = ? AND x.gift_id = ?").bind(mid, n, gift.id).first<{ d: string }>();
+        if (!row) throw new HttpError(404, "That file isn't available.");
+        return json({ d: row.d }, 200, { "cache-control": "private, max-age=3600" });
       }
 
       if (action === "thread" && method === "GET") {
@@ -865,7 +1015,7 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       const results = await Promise.all(wide.slice(0, SEARCH_PAGE).map(async (r) => {
         let name = "Someone";
         try { name = (JSON.parse(await decrypt(env.APP_ENCRYPTION_KEY, r.meta_enc)) as { name?: string }).name || "Someone"; } catch { /* keep the fallback */ }
-        return { design: r.design, name, locked: !!r.pw_hash, ref: await publicRef(env, r.id) };
+        return { design: r.design, name, locked: !!r.pw_hash, kind: r.kind === "ultimate" ? "ultimate" : "card", ref: await publicRef(env, r.id) };
       }));
       return json({ results, count: results.length, more, page });
     }
@@ -978,21 +1128,22 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
     // ----- public feed: text posts and notes, hearts, comments -----
     // Reading is open to everyone (guests can browse). Posting, hearting, commenting and reporting need an account.
     // Nothing here ever returns a user id: only the public username and nickname of the author.
+    type PostRow = { id: string; user_id: string; kind: string; caption: string; body: string; created_at: number; edited_at: number; username: string; display_name: string; hearts: number; comments: number; hearted: number };
     if (p === "/api/feed" && method === "GET") {
       await rateLimit(env, req, "feed", 90, 60);
       const before = Number(url.searchParams.get("before")) || Date.now() + 1;
       const rows = (await env.DB.prepare(
-        `SELECT p.id, p.user_id, p.kind, p.caption, p.body, p.created_at, u.username, u.display_name,
+        `SELECT p.id, p.user_id, p.kind, p.caption, p.body, p.created_at, p.edited_at, u.username, u.display_name,
            (SELECT COUNT(*) FROM post_hearts h WHERE h.post_id = p.id) AS hearts,
            (SELECT COUNT(*) FROM post_comments c WHERE c.post_id = p.id AND c.hidden = 0) AS comments,
            (SELECT COUNT(*) FROM post_hearts h2 WHERE h2.post_id = p.id AND h2.user_id = ?) AS hearted
          FROM posts p JOIN users u ON u.id = p.user_id
          WHERE p.hidden = 0 AND p.created_at < ? ORDER BY p.created_at DESC LIMIT ?`,
-      ).bind(user?.id ?? "", before, FEED_PAGE + 1).all<{ id: string; user_id: string; kind: string; caption: string; body: string; created_at: number; username: string; display_name: string; hearts: number; comments: number; hearted: number }>()).results;
+      ).bind(user?.id ?? "", before, FEED_PAGE + 1).all<PostRow>()).results;
       const page = rows.slice(0, FEED_PAGE);
       return json({
         items: page.map((r) => ({
-          id: r.id, kind: r.kind, caption: r.caption, body: r.body, time: r.created_at, hearts: r.hearts, comments: r.comments,
+          id: r.id, kind: r.kind, caption: r.caption, body: r.body, time: r.created_at, edited: r.edited_at > 0, hearts: r.hearts, comments: r.comments,
           hearted: !!r.hearted, mine: !!user && r.user_id === user.id, author: { username: r.username, nickname: r.display_name },
         })),
         next: rows.length > FEED_PAGE ? page[page.length - 1].created_at : null,
@@ -1032,6 +1183,21 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
           env.DB.prepare("DELETE FROM posts WHERE id = ?").bind(postId),
         ]);
         return json({ ok: true });
+      }
+      if (!sub && method === "PATCH") {
+        const u = need();
+        if (post.user_id !== u.id) throw new HttpError(403, "You can only edit your own posts.");
+        await rateKey(env, `edit:${u.id}`, 30, 3600, "You're editing too fast. Try again in a little while.");
+        const b = await readJson(req);
+        const body = str(b.body, MAX_POST, "Post", true);
+        const caption = str(b.caption, MAX_CAPTION, "Caption");
+        if (Array.from(body).length < 2) throw bad("Write a little more.");
+        const why = checkPostText(body) || (caption ? checkPostText(caption) : null);
+        if (why) throw bad(why);
+        const cur = await env.DB.prepare("SELECT body, caption FROM posts WHERE id = ?").bind(postId).first<{ body: string; caption: string }>();
+        // Saving without changing anything doesn't add the "Edited" mark.
+        if (cur && (cur.body !== body || cur.caption !== caption)) await env.DB.prepare("UPDATE posts SET body = ?, caption = ?, edited_at = ? WHERE id = ?").bind(body, caption, Date.now(), postId).run();
+        return json({ ok: true, body, caption, edited: !cur || cur.body !== body || cur.caption !== caption });
       }
       if (sub === "heart" && !commentId && method === "POST") {
         const u = need();
@@ -1101,8 +1267,8 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
 
     // ----- stories: a title plus text pages, read like a book. Public, same rules as the feed (no links, numbers or handles). -----
     // Reading is open to everyone. Posting, hearts, comments and reports need an account. No user ids are ever returned.
-    type StoryRow = { id: string; author_id: string; title: string; created_at: number; username: string; display_name: string; hearts: number; comments: number; hearted: number };
-    const storyCols = `s.id, s.author_id, s.title, s.created_at, u.username, u.display_name,
+    type StoryRow = { id: string; author_id: string; title: string; created_at: number; edited_at: number; username: string; display_name: string; hearts: number; comments: number; hearted: number };
+    const storyCols = `s.id, s.author_id, s.title, s.created_at, s.edited_at, u.username, u.display_name,
       (SELECT COUNT(*) FROM story_hearts h WHERE h.story_id = s.id) AS hearts,
       (SELECT COUNT(*) FROM story_comments c WHERE c.story_id = s.id AND c.hidden = 0) AS comments,
       (SELECT COUNT(*) FROM story_hearts h2 WHERE h2.story_id = s.id AND h2.user_id = ?) AS hearted`;
@@ -1113,7 +1279,7 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         for (const g of got) pages.set(g.story_id, [...(pages.get(g.story_id) ?? []), g.text]);
       }
       return rows.map((r) => ({
-        id: r.id, title: r.title, time: r.created_at, pages: pages.get(r.id) ?? [], hearts: r.hearts, comments: r.comments, hearted: !!r.hearted,
+        id: r.id, title: r.title, time: r.created_at, edited: r.edited_at > 0, pages: pages.get(r.id) ?? [], hearts: r.hearts, comments: r.comments, hearted: !!r.hearted,
         mine: !!user && r.author_id === user.id, author: { username: r.username, nickname: r.display_name },
       }));
     };
@@ -1157,6 +1323,32 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         await rateLimit(env, req, "feed", 90, 60);
         const row = await env.DB.prepare(`SELECT ${storyCols} FROM stories s JOIN users u ON u.id = s.author_id WHERE s.id = ?`).bind(user?.id ?? "", storyId).first<StoryRow>();
         return json({ item: row ? (await shapeStories([row]))[0] : null });
+      }
+      if (!sub && method === "PATCH") {
+        const u = need();
+        if (story.author_id !== u.id) throw new HttpError(403, "You can only edit your own stories.");
+        await rateKey(env, `edit:${u.id}`, 30, 3600, "You're editing too fast. Try again in a little while.");
+        const b = await readJson(req, 65_536);
+        const title = str(b.title, MAX_STORY_TITLE, "Title", true);
+        if (!Array.isArray(b.pages) || b.pages.length < 1) throw bad("Add at least one page.");
+        if (b.pages.length > MAX_STORY_PAGES) throw bad(`A story can have up to ${MAX_STORY_PAGES} pages.`);
+        const texts = b.pages.map((x: unknown, i: number) => {
+          const t = typeof x === "string" ? x.trim() : "";
+          if (!t) throw bad(`Page ${i + 1} is empty.`);
+          if (t.length > MAX_STORY_PAGE) throw bad(`Page ${i + 1} is too long (up to ${MAX_STORY_PAGE} characters).`);
+          return t;
+        });
+        for (const t of [title, ...texts]) { const why = checkPostText(t); if (why) throw bad(why); }
+        const was = await env.DB.prepare("SELECT s.title AS title, (SELECT GROUP_CONCAT(text, char(31)) FROM (SELECT text FROM story_pages WHERE story_id = s.id ORDER BY page_number)) AS pages FROM stories s WHERE s.id = ?").bind(storyId).first<{ title: string; pages: string | null }>();
+        const changed = !was || was.title !== title || was.pages !== texts.join(String.fromCharCode(31));
+        if (changed) {
+          await env.DB.batch([
+            env.DB.prepare("UPDATE stories SET title = ?, edited_at = ? WHERE id = ?").bind(title, Date.now(), storyId),
+            env.DB.prepare("DELETE FROM story_pages WHERE story_id = ?").bind(storyId),
+            env.DB.prepare(`INSERT INTO story_pages(story_id,page_number,text) VALUES ${texts.map(() => "(?,?,?)").join(",")}`).bind(...texts.flatMap((t: string, i: number) => [storyId, i + 1, t])),
+          ]);
+        }
+        return json({ ok: true, edited: changed });
       }
       if (!sub && method === "DELETE") {
         const u = need();
@@ -1218,6 +1410,98 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM story_reports WHERE story_id = ?").bind(storyId).first<{ n: number }>())?.n ?? 0;
         if (n >= REPORTS_TO_HIDE) await env.DB.prepare("UPDATE stories SET hidden = 1 WHERE id = ?").bind(storyId).run();
         return json({ ok: true }, 201);
+      }
+    }
+
+    // ----- people: search, profiles, follow -----
+    // Reading is open to everyone. Following needs an account. Only public information is returned: username, nickname, bio, hobbies,
+    // and the social links when the owner left "Show social links" on. Never an id, a gender or an email.
+    const likeEsc = (v: string) => v.replace(/[\\%_]/g, (c) => "\\" + c);
+    const UNAME = /^[a-z0-9_]{3,20}$/;
+    const userByName = (name: string) => env.DB.prepare("SELECT id,username,display_name,bio,socials_enc,show_links,profile_enc FROM users WHERE username_lc = ?").bind(name.toLowerCase()).first<UserRow>();
+    const countOf = async (q: string, ...a: string[]) => (await env.DB.prepare(q).bind(...a).first<{ n: number }>())?.n ?? 0;
+
+    if (p === "/api/users/search" && method === "GET") {
+      await rateLimit(env, req, "usearch", 40, 60);
+      const raw = (url.searchParams.get("q") ?? "").normalize("NFKC").toLowerCase().replace(/^@+/, "").replace(/[^\p{L}\p{N} ._'-]/gu, "").trim().replace(/\s+/g, " ");
+      if (raw.length > 40) throw bad("That search is too long.");
+      if (Array.from(raw).length < 2) throw bad("Type at least 2 letters.");
+      const page = Math.min(USER_MAX_PAGES - 1, Math.max(0, Math.floor(Number(url.searchParams.get("page")) || 0)));
+      const rows = (await env.DB.prepare(
+        `SELECT u.id AS id, u.username AS username, u.display_name AS display_name,
+           (SELECT COUNT(*) FROM follows f WHERE f.followee_id = u.id) AS followers,
+           (SELECT COUNT(*) FROM follows f2 WHERE f2.follower_id = ?1 AND f2.followee_id = u.id) AS followed
+         FROM users u WHERE u.username_lc LIKE ?2 ESCAPE '\\' OR LOWER(u.display_name) LIKE ?2 ESCAPE '\\'
+         ORDER BY CASE WHEN u.username_lc = ?3 THEN 0 WHEN u.username_lc LIKE ?4 ESCAPE '\\' THEN 1 ELSE 2 END, u.username_lc LIMIT ${USER_PAGE + 1} OFFSET ${page * USER_PAGE}`,
+      ).bind(user?.id ?? "", `%${likeEsc(raw)}%`, raw, `${likeEsc(raw)}%`).all<{ id: string; username: string; display_name: string; followers: number; followed: number }>()).results;
+      return json({
+        items: rows.slice(0, USER_PAGE).map((r) => ({ username: r.username, nickname: r.display_name, followers: r.followers, following: !!r.followed, isMe: !!user && r.id === user.id })),
+        more: rows.length > USER_PAGE && page < USER_MAX_PAGES - 1, page,
+      });
+    }
+    if ((m = p.match(/^\/api\/users\/([A-Za-z0-9_]{3,20})(?:\/(follow|follows|posts))?$/))) {
+      const [, uname, sub] = m;
+      if (!UNAME.test(uname.toLowerCase())) throw new HttpError(404, "That person isn't here.");
+      const target = await userByName(uname);
+      if (!target) throw new HttpError(404, "That person isn't here.");
+      const isMe = !!user && user.id === target.id;
+
+      if (!sub && method === "GET") {
+        await rateLimit(env, req, "uprofile", 90, 60);
+        const s = target.show_links ? await socialsOf(env, target) : {};
+        const prof = await profileOf(env, target);
+        const clean = (t: string) => (t && checkProfileText(t) ? "" : t);
+        return json({
+          username: target.username, nickname: target.display_name, bio: clean(target.bio), hobbies: clean(prof.hobbies),
+          links: { facebook: s.facebook ?? "", instagram: s.instagram ?? "", tiktok: s.tiktok ?? "" },
+          followers: await countOf("SELECT COUNT(*) AS n FROM follows WHERE followee_id = ?", target.id),
+          following: await countOf("SELECT COUNT(*) AS n FROM follows WHERE follower_id = ?", target.id),
+          posted: await countOf("SELECT (SELECT COUNT(*) FROM posts WHERE user_id = ?1 AND hidden = 0) + (SELECT COUNT(*) FROM stories WHERE author_id = ?1 AND hidden = 0) AS n", target.id),
+          isMe,
+          iFollow: !!user && !isMe && (await countOf("SELECT COUNT(*) AS n FROM follows WHERE follower_id = ? AND followee_id = ?", user.id, target.id)) > 0,
+          followsMe: !!user && !isMe && (await countOf("SELECT COUNT(*) AS n FROM follows WHERE follower_id = ? AND followee_id = ?", target.id, user.id)) > 0,
+        });
+      }
+      if (sub === "follow" && (method === "POST" || method === "DELETE")) {
+        const u = need();
+        if (isMe) throw bad("You can't follow yourself.");
+        await rateKey(env, `follow:${u.id}`, 100, 3600, "You're following people too fast. Try again in a little while.");
+        if (method === "POST") await env.DB.prepare("INSERT OR IGNORE INTO follows(follower_id,followee_id,created_at) VALUES(?,?,?)").bind(u.id, target.id, Date.now()).run();
+        else await env.DB.prepare("DELETE FROM follows WHERE follower_id = ? AND followee_id = ?").bind(u.id, target.id).run();
+        return json({ iFollow: method === "POST", followers: await countOf("SELECT COUNT(*) AS n FROM follows WHERE followee_id = ?", target.id) });
+      }
+      if (sub === "follows" && method === "GET") {
+        await rateLimit(env, req, "ulist", 60, 60);
+        const kind = url.searchParams.get("kind") === "following" ? "following" : "followers";
+        const page = Math.min(19, Math.max(0, Math.floor(Number(url.searchParams.get("page")) || 0)));
+        const [mine, theirs] = kind === "followers" ? ["f.follower_id", "f.followee_id"] : ["f.followee_id", "f.follower_id"];
+        const rows = (await env.DB.prepare(`SELECT u.username AS username, u.display_name AS display_name FROM follows f JOIN users u ON u.id = ${mine} WHERE ${theirs} = ? ORDER BY f.created_at DESC LIMIT ${USER_PAGE * 2 + 1} OFFSET ${page * USER_PAGE * 2}`)
+          .bind(target.id).all<{ username: string; display_name: string }>()).results;
+        return json({ items: rows.slice(0, USER_PAGE * 2).map((r) => ({ username: r.username, nickname: r.display_name })), more: rows.length > USER_PAGE * 2, page });
+      }
+      if (sub === "posts" && method === "GET") {
+        // Everything this person posted (Text, Note, Story), newest first, in one list. Hidden (reported) items are left out.
+        await rateLimit(env, req, "feed", 90, 60);
+        const before = Number(url.searchParams.get("before")) || Date.now() + 1;
+        const N = 8;
+        const posts = (await env.DB.prepare(
+          `SELECT p.id, p.user_id, p.kind, p.caption, p.body, p.created_at, p.edited_at, u.username, u.display_name,
+             (SELECT COUNT(*) FROM post_hearts h WHERE h.post_id = p.id) AS hearts,
+             (SELECT COUNT(*) FROM post_comments c WHERE c.post_id = p.id AND c.hidden = 0) AS comments,
+             (SELECT COUNT(*) FROM post_hearts h2 WHERE h2.post_id = p.id AND h2.user_id = ?) AS hearted
+           FROM posts p JOIN users u ON u.id = p.user_id WHERE p.hidden = 0 AND p.user_id = ? AND p.created_at < ? ORDER BY p.created_at DESC LIMIT ?`,
+        ).bind(user?.id ?? "", target.id, before, N + 1).all<PostRow>()).results;
+        const stories = (await env.DB.prepare(`SELECT ${storyCols} FROM stories s JOIN users u ON u.id = s.author_id WHERE s.hidden = 0 AND s.author_id = ? AND s.created_at < ? ORDER BY s.created_at DESC LIMIT ?`)
+          .bind(user?.id ?? "", target.id, before, N + 1).all<StoryRow>()).results;
+        const shapedStories = await shapeStories(stories);
+        const all = [
+          ...posts.map((r) => ({ type: "post" as const, time: r.created_at, item: {
+            id: r.id, kind: r.kind, caption: r.caption, body: r.body, time: r.created_at, edited: r.edited_at > 0, hearts: r.hearts, comments: r.comments,
+            hearted: !!r.hearted, mine: !!user && r.user_id === user.id, author: { username: r.username, nickname: r.display_name } } })),
+          ...shapedStories.map((x) => ({ type: "story" as const, time: x.time, item: x })),
+        ].sort((a, b) => b.time - a.time);
+        const page = all.slice(0, N);
+        return json({ items: page.map((x) => ({ type: x.type, ...x.item })), next: all.length > N ? page[page.length - 1].time : null });
       }
     }
 

@@ -4,13 +4,16 @@ import { useKeyboardInset } from "../lib/keyboard";
 import { navigate } from "../lib/router";
 import { shareOrCopy } from "../lib/share";
 import Avatar from "./Avatar";
-import { Comments, REASONS } from "./Feed";
-import { ArrowUpIcon, BookIcon, CommentIcon, FlagIcon, HeartOutlineIcon, ShareIcon, TrashIcon } from "./icons";
+import { Comments, REASONS, openProfile } from "./Feed";
+import { EditStoryModal } from "./EditModals";
+import OwnerMenu from "./OwnerMenu";
+import { PullIndicator, usePullToRefresh } from "./PullRefresh";
+import { ArrowUpIcon, BookIcon, CommentIcon, FlagIcon, HeartOutlineIcon, ShareIcon } from "./icons";
 import StoryPager, { useSwipe, type PagerHandle } from "./StoryPager";
 import { Button, HeartIcon, Modal } from "./ui";
 
 export type Story = {
-  id: string; title: string; time: number; pages: string[]; hearts: number; comments: number; hearted: boolean; mine: boolean;
+  id: string; title: string; time: number; edited: boolean; pages: string[]; hearts: number; comments: number; hearted: boolean; mine: boolean;
   author: { username: string; nickname: string };
 };
 const errText = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e.message : "Something went wrong.");
@@ -45,7 +48,8 @@ function StoryView({ story, first, onDeleted }: { story: Story; first: boolean; 
   const [pop, setPop] = useState(0);
   const [count, setCount] = useState(story.comments);
   const [sheet, setSheet] = useState(false);
-  const [modal, setModal] = useState<"" | "report" | "delete">("");
+  const [modal, setModal] = useState<"" | "report" | "delete" | "edit">("");
+  const [cur, setCur] = useState({ title: story.title, pages: story.pages, edited: story.edited });
   const [note, setNote] = useState("");
   const toast = (t: string) => { setNote(t); window.setTimeout(() => setNote(""), 2200); };
   // Swiping sideways anywhere on the story (not only on the paper) turns the page; tapping the left or right side does too.
@@ -61,7 +65,7 @@ function StoryView({ story, first, onDeleted }: { story: Story; first: boolean; 
   };
   const share = async () => {
     // A direct link: opening it loads this story first, and the reader can swipe on to the others.
-    const r = await shareOrCopy({ title: story.title, url: `${window.location.origin}/story/${story.id}` });
+    const r = await shareOrCopy({ title: cur.title, url: `${window.location.origin}/story/${story.id}` });
     if (r === "copied") toast("Link copied"); else if (r === "failed") toast("Couldn't copy the link");
   };
   const del = async () => { setModal(""); try { await api(`/api/stories/${story.id}`, { method: "DELETE" }); onDeleted(story.id); } catch (e) { toast(errText(e)); } };
@@ -70,19 +74,19 @@ function StoryView({ story, first, onDeleted }: { story: Story; first: boolean; 
   const btn = "press grid h-12 w-12 place-items-center rounded-full border border-blush-100 bg-white/95 text-ink/70 shadow-md shadow-blush-300/30";
   return (
     <>
-    <section {...swipe} className="relative h-full snap-start snap-always select-none [touch-action:pan-y]" aria-label={`Story: ${story.title}`}>
+    <section {...swipe} className="relative h-full snap-start snap-always select-none [touch-action:pan-y]" aria-label={`Story: ${cur.title}`}>
       <div className="absolute inset-0 flex flex-col px-3 pb-28 pt-2">
         <div className="flex shrink-0 items-start gap-2 pb-2">
-          <Avatar seed={story.author.username} className="mt-0.5 h-10 w-10" />
+          <button type="button" onClick={() => openProfile(story.author.username, me?.username)} aria-label={`Open ${story.author.nickname}'s profile`} className="press mt-0.5 shrink-0 rounded-full"><Avatar seed={story.author.username} className="h-10 w-10" /></button>
           <div className="min-w-0 flex-1 leading-tight">
-            <h2 className="break-words font-display text-lg font-bold text-blush-700">{story.title}</h2>
-            <p className="truncate text-xs text-ink/60"><span className="font-semibold text-ink/80">{story.author.nickname}</span> @{story.author.username} · {ago(story.time)}</p>
+            <h2 className="break-words font-display text-lg font-bold text-blush-700">{cur.title}</h2>
+            <p className="truncate text-xs text-ink/60"><button type="button" onClick={() => openProfile(story.author.username, me?.username)} className="font-semibold text-ink/80">{story.author.nickname}</button>{cur.edited && <span className="text-ink/50"> - Edited</span>} @{story.author.username} · {ago(story.time)}</p>
           </div>
           {story.mine
-            ? <button type="button" onClick={() => setModal("delete")} aria-label="Delete story" className="press grid h-10 w-10 shrink-0 place-items-center rounded-full text-ink/40 hover:text-red-700"><TrashIcon className="h-5 w-5" /></button>
+            ? <OwnerMenu label="Story options" onEdit={() => setModal("edit")} onDelete={() => setModal("delete")} />
             : me && <button type="button" onClick={() => setModal("report")} aria-label="Report story" className="press grid h-10 w-10 shrink-0 place-items-center rounded-full text-ink/40 hover:text-blush-700"><FlagIcon className="h-5 w-5" /></button>}
         </div>
-        <div className="relative min-h-0 flex-1"><StoryPager pages={story.pages} gutter={56} label={`Pages of ${story.title}`} swipe={false} pagerRef={pager} /></div>
+        <div className="relative min-h-0 flex-1"><StoryPager pages={cur.pages} gutter={56} label={`Pages of ${cur.title}`} swipe={false} pagerRef={pager} /></div>
       </div>
 
       <div className="absolute bottom-32 right-2 z-10 flex flex-col items-center gap-3">
@@ -106,6 +110,7 @@ function StoryView({ story, first, onDeleted }: { story: Story; first: boolean; 
           <div className="flex flex-col gap-2">{REASONS.map((r) => <Button key={r} variant="outline" onClick={() => report(r)}>{r}</Button>)}</div>
         </Modal>
       )}
+      {modal === "edit" && <EditStoryModal id={story.id} title={cur.title} pages={cur.pages} onClose={() => setModal("")} onSaved={setCur} />}
       {modal === "delete" && (
         <Modal title="Delete this story?" onClose={() => setModal("")}>
           <p>All of its pages, likes and comments will be removed.</p>
@@ -157,6 +162,14 @@ export default function StoryReader({ startId }: { startId?: string }) {
     } catch (e) { setErr(errText(e)); } finally { loadingMore.current = false; }
   }, [next]);
 
+  // Pull down on the first story to load the newest ones.
+  const refresh = useCallback(async () => {
+    const r = await api<{ items: Story[]; next: number | null }>("/api/stories");
+    setItems(r.items); setNext(r.next); setErr(""); setActive(0);
+    scroller.current?.scrollTo({ top: 0 });
+  }, []);
+  const { pull, busy } = usePullToRefresh(refresh, { scroller, enabled: !!items && items.length > 0 });
+
   const onScroll = () => {
     const el = scroller.current;
     if (!el || !el.clientHeight) return;
@@ -178,6 +191,8 @@ export default function StoryReader({ startId }: { startId?: string }) {
       </div>
     );
   return (
+    <div className="relative h-full">
+    <PullIndicator overlay pull={pull} busy={busy} />
     <div ref={scroller} onScroll={onScroll} className="relative h-full snap-y snap-mandatory overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
       {err && <p role="alert" className="absolute inset-x-0 top-0 z-10 bg-red-50 px-4 py-2 text-center text-xs font-medium text-red-700">{err}</p>}
       {items.map((s, i) =>
@@ -185,6 +200,7 @@ export default function StoryReader({ startId }: { startId?: string }) {
           ? <StoryView key={s.id} story={s} first={i === 0 && active === 0} onDeleted={(id) => setItems((x) => (x ?? []).filter((y) => y.id !== id))} />
           : <section key={s.id} className="h-full snap-start snap-always" aria-hidden="true" />)}
       {next === null && items.length > 1 && active === items.length - 1 && <p className="sr-only">That's all the stories for now.</p>}
+    </div>
     </div>
   );
 }

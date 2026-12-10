@@ -12,8 +12,13 @@ function stmt(q) { let args = []; const s = { bind: (...a) => { args = a.map(nor
   run: async () => { sql.prepare(q).run(...args); return {}; }, _run: () => sql.prepare(q).all(...args) }; return s; }
 const DB = { prepare: stmt, batch: async (list) => { sql.exec("BEGIN"); try { for (const s of list) await s._run(); sql.exec("COMMIT"); } catch (e) { sql.exec("ROLLBACK"); throw e; } return []; } };
 const env = { DB, APP_ENCRYPTION_KEY: "k".repeat(32), SEARCH_HMAC_KEY: "s".repeat(32), SESSION_SECRET: "x".repeat(32), ADMIN_ACCESS_SECRET: "a".repeat(32) };
+// Public (searchable) gifts must have a password. Older tests that only care about search, replies or limits get a default one here.
+// Tests about passwords send their own. "pwDefault" marks a gift whose password the test didn't choose.
+const PW_DEFAULT = { pwType: "Test", pwHint: "Test hint", pwAnswer: "open sesame" };
+const withPw = (path, method, body) => (method === "POST" && path === "/api/gifts" && body && body.delivery === "search" && !body.pwType && !body.noDefaultPw ? { ...body, ...PW_DEFAULT } : body);
 let cookie = "";
 const call = async (method, path, body, ck = cookie, ip = "") => {
+  body = withPw(path, method, body);
   const r = await handleApi(new Request("https://t.test" + path, { method, headers: { "content-type": "application/json", ...(ck ? { cookie: ck } : {}), ...(ip ? { "cf-connecting-ip": ip } : {}) }, body: body ? JSON.stringify(body) : undefined }), env);
   const sc = r.headers.get("set-cookie"); if (sc && ck === cookie) cookie = sc.split(";")[0];
   return { s: r.status, b: await r.json() };
@@ -31,13 +36,15 @@ r = await call("POST", "/api/gifts", { name: "Maria Santos", message: "You are g
 assert.equal(r.s, 201, JSON.stringify(r.b)); const g = r.b; assert.ok(!("claimCode" in g)); assert.ok(g.recipientPath.startsWith("/gift/r_"));
 const rRef = g.recipientPath.split("/")[2], sRef = g.senderPath.split("/")[2];
 // search & claim
-r = await call("GET", "/api/search?q=bsit"); assert.equal(r.b.results.length, 1); assert.deepEqual(Object.keys(r.b.results[0]).sort(), ["design", "locked", "name", "ref"]); assert.equal(r.b.results[0].name, "Maria Santos"); assert.equal(r.b.results[0].locked, false);
+r = await call("GET", "/api/search?q=bsit"); assert.equal(r.b.results.length, 1); assert.deepEqual(Object.keys(r.b.results[0]).sort(), ["design", "kind", "locked", "name", "ref"]); assert.equal(r.b.results[0].name, "Maria Santos"); assert.equal(r.b.results[0].locked, true); // public gifts always have a password now
 assert.equal((await call("GET", "/api/search?q=zzzz")).b.results.length, 0);
 assert.equal((await call("GET", "/api/search?q=ab")).s, 400);
 assert.equal((await call("POST", "/api/claim", { code: "PSST-NOPE" })).s, 404);
-// a public gift with no password opens straight from the search result: no claim code, no modal
+// a public gift always has a password: the result says so, and the content stays shut until the right answer is given
 const cRef = r.b.results[0].ref; assert.match(cRef, /^c\./);
-r = await call("GET", `/api/ref/${cRef}/meta`); assert.equal(r.s, 200); assert.equal(r.b.passwordRequired, false);
+r = await call("GET", `/api/ref/${cRef}/meta`); assert.equal(r.s, 200); assert.equal(r.b.passwordRequired, true);
+assert.equal((await call("POST", `/api/ref/${cRef}/open`)).s, 403);
+r = await call("POST", `/api/ref/${cRef}/unlock`, { answer: "open sesame" }); assert.equal(r.b.ok, true);
 assert.equal((await call("GET", `/api/ref/c.${cRef.split(".")[1]}.${cRef.split(".")[2]}.${"0".repeat(32)}/meta`)).s, 404); // a forged reference is refused
 // open (via claim ref and via link)
 r = await call("POST", `/api/ref/${cRef}/open`); assert.equal(r.b.message, "You are great");
@@ -45,6 +52,7 @@ assert.equal((await call("POST", `/api/ref/${sRef}/open`)).s, 403);
 assert.equal((await call("GET", `/api/ref/r_bogus/meta`)).s, 404);
 assert.equal((await call("POST", `/api/ref/${rRef}/messages`, { text: "thanks!" })).s, 401); // guests can't message
 cookie = miaCookie; // log in first
+assert.equal((await call("POST", `/api/ref/${rRef}/unlock`, { answer: "open sesame" })).b.ok, true); // the public gift's password
 assert.equal((await call("POST", `/api/ref/${rRef}/messages`, { text: "thanks!" })).s, 201);
 assert.equal((await call("POST", `/api/ref/${rRef}/messages`, { text: "my guess", kind: "guess" })).s, 201);
 cookie = ""; // back to the guest
@@ -53,6 +61,7 @@ assert.equal((await call("POST", `/api/ref/${sRef}/messages`, { text: "x", kind:
 r = await call("GET", `/api/ref/${sRef}/thread`); assert.equal(r.b.messages.length, 3); assert.equal(r.b.messages[2].from, "me"); assert.equal(r.b.messages[0].from, "them"); assert.equal(r.b.partner, "User001");
 const mid = r.b.messages[0].id;
 assert.equal((await call("POST", `/api/ref/${sRef}/messages/${mid}/delete`)).s, 200); // sender can't delete recipient's msg
+await call("POST", `/api/ref/${rRef}/unlock`, { answer: "open sesame" }); // this guest device must unlock the public gift too
 r = await call("GET", `/api/ref/${rRef}/thread`); assert.equal(r.b.messages[0].deleted, false);
 await call("POST", `/api/ref/${rRef}/messages/${mid}/delete`); r = await call("GET", `/api/ref/${rRef}/thread`); assert.equal(r.b.messages[0].deleted, true); assert.equal(r.b.messages[0].text, "");
 assert.equal((await call("POST", `/api/ref/${rRef}/report`, { reason: "Other" })).s, 201);
@@ -149,7 +158,8 @@ assert.equal((await find("q=jose")).b.results.length, 1);
 assert.equal((await call("POST", `/api/ref/${sRefJ}/end`, null, "", nextIp())).s, 200);            // sender closes the conversation
 for (const q of ["jose", "jos", "pena", "painting"]) assert.equal((await find("q=" + q)).b.results.length, 0, `closed gift found by ${q}`);
 assert.equal((await find("q=carl")).b.results.length, 1);
-assert.equal((await call("POST", `/api/ref/${rRefC}/block`, null, "", nextIp())).s, 200);          // recipient blocks
+assert.equal((await call("POST", `/api/ref/${rRefC}/unlock`, { answer: "open sesame" }, undefined, nextIp())).b.ok, true); // the recipient unlocks the public gift first
+assert.equal((await call("POST", `/api/ref/${rRefC}/block`, null, undefined, nextIp())).s, 200);          // recipient blocks
 for (const q of ["carl", "car", "madrid", "carl&topic=photo", "photography"]) assert.equal((await find("q=" + q)).b.results.length, 0, `blocked gift found by ${q}`);
 await call("POST", `/api/ref/${sRefC}/end`, null, "", nextIp());
 // `blocked` alone (without closed/searchable changes) also hides a gift
@@ -176,6 +186,7 @@ assert.equal((await find("q=oldsch")).b.results.length, 0);
 // ======================================================================================
 cookie = savedCookie;
 const raw = async (method, path, body, ck = "", ip = "") => {
+  body = withPw(path, method, body);
   const rr = await handleApi(new Request("https://t.test" + path, { method, headers: { "content-type": "application/json", ...(ck ? { cookie: ck } : {}), ...(ip ? { "cf-connecting-ip": ip } : {}) }, body: body ? JSON.stringify(body) : undefined }), env);
   return { s: rr.status, b: await rr.json(), setCookie: rr.headers.get("set-cookie") };
 };
@@ -236,9 +247,13 @@ assert.equal((await raw("PATCH", "/api/me", { instagram: "https://evil.test/x" }
 assert.equal((await raw("PATCH", "/api/me", {}, "")).s, 401);
 // gender/hobbies are encrypted at rest; display_name and bio are as before
 const prow = sql.prepare("SELECT profile_enc,bio FROM users WHERE username_lc = '" + fix("nina_1") + "'").get(); assert.match(prow.profile_enc, /^v1\./); assert.ok(!/male|reading/i.test(prow.profile_enc));
-// no endpoint shows one user's profile to another: /api/me is only ever the caller's own
+// /api/me is only ever the caller's own. Other people's profiles are public (/api/users/:name) but carry no id, gender or hidden links.
 assert.equal((await raw("GET", "/api/me", null, "")).b.user, null);
-assert.equal((await raw("GET", "/api/users/" + fix("nina_1"), null, nina)).s, 404);
+r = await raw("GET", "/api/users/" + fix("nina_1"), null, ""); assert.equal(r.s, 200);
+assert.deepEqual(Object.keys(r.b).sort(), ["bio", "followers", "following", "followsMe", "hobbies", "iFollow", "isMe", "links", "nickname", "posted", "username"]);
+assert.equal(r.b.links.instagram, ""); // Nina turned "show social links" off just above
+assert.ok(!JSON.stringify(r.b).includes("Male")); // gender is never public
+assert.equal((await raw("GET", "/api/users/nobody_here_1", null, "")).s, 404);
 // display names: 3 real changes a day; re-sending the same name is free
 assert.equal((await raw("PATCH", "/api/me", { displayName: "Nina Profile" }, nina)).s, 200);
 for (const n of ["Nina Two", "Nina Three", "Nina Four"]) assert.equal((await raw("PATCH", "/api/me", { displayName: n }, nina)).s, 200, n);
@@ -246,12 +261,12 @@ r = await raw("PATCH", "/api/me", { displayName: "Nina Five" }, nina); assert.eq
 assert.equal((await ninaMe()).displayName, "Nina Four");
 assert.equal((await raw("PATCH", "/api/me", { displayName: "Nina Four", bio: "still fine" }, nina)).s, 200);
 // stats
-r = await raw("GET", "/api/me/stats", null, miaCookie); assert.deepEqual(r.b, { sent: 1, received: 1, chats: 1 });
+r = await raw("GET", "/api/me/stats", null, miaCookie); assert.deepEqual(r.b, { sent: 1, received: 1, chats: 1, following: 0, followers: 0, stories: 0 });
 assert.equal((await raw("GET", "/api/me/stats", null, "")).s, 401);
 
 // ---------- chat names: always User001, User000 when blocked ----------
 r = await raw("GET", "/api/chats", null, miaCookie); assert.equal(r.b.items[0].name, "User001"); assert.equal(r.b.items[0].blocked, false);
-r = await raw("GET", `/api/ref/${rRef}/thread`, null, ""); assert.equal(r.b.partner, "User000"); assert.equal(r.b.blocked, true); // that gift was blocked earlier
+r = await raw("GET", `/api/ref/${rRef}/thread`, null, miaCookie); assert.equal(r.b.partner, "User000"); assert.equal(r.b.blocked, true); // that gift was blocked earlier
 r = await raw("GET", `/api/ref/${sRef}/thread`, null, ""); assert.equal(r.b.partner, "User000");
 assert.ok(!JSON.stringify(r.b).includes("Maria"));
 
@@ -433,7 +448,8 @@ assert.equal((await raw("POST", "/api/maybe/dismiss", { key: first.key }, "", fr
 const quinn2 = await reg("quinn_2", "Quinn Maybe"); assert.equal((await maybe(quinn2)).b.items.length, 3 + 1);    // another account is unaffected (and sees quinn_1's own gift)
 // closed, blocked and non-searchable gifts never show
 await raw("POST", `/api/ref/${qb.senderPath.split("/")[2]}/end`, null, "", freshIp()); assert.equal((await quinnList()).length, 1);
-await raw("POST", `/api/ref/${refOf(qc)}/block`, null, "", freshIp()); assert.equal((await quinnList()).length, 0);
+await raw("POST", `/api/ref/${refOf(qc)}/unlock`, { answer: "open sesame" }, own, freshIp()); // public gifts have a password, so Quinn unlocks it before blocking
+await raw("POST", `/api/ref/${refOf(qc)}/block`, null, own, freshIp()); assert.equal((await quinnList()).length, 0);
 await send({ name: "Quinn Maybe", delivery: "link" }); assert.equal((await quinnList()).length, 0);
 // at most 10
 for (let i = 0; i < 12; i++) await send({ name: "Maxi Tenpack" });
@@ -628,9 +644,9 @@ const row = sql.prepare("SELECT message_enc FROM gifts LIMIT 1").get(); assert.m
   r = await sq("q=aubr"); assert.equal(r.b.results.length, 3);
   // cards (envelopes) and gifts (boxes) both show up, and nothing about the sender does
   assert.ok(r.b.results.some((x) => x.design.endsWith("envelope")) && r.b.results.some((x) => x.design.endsWith("box")));
-  // a public gift without a password opens from the search result for anyone, no code
-  const pub = r.b.results.find((x) => x.name === "Aubrey Shane Mabait"); assert.equal(pub.locked, false);
-  r = await raw("POST", `/api/ref/${pub.ref}/open`, null, "", freshIp()); assert.equal(r.s, 200); assert.equal(r.b.message, "hello there");
+  // every public gift has a password now: it shows up flagged locked, and its content stays shut without the right answer
+  const pub = r.b.results.find((x) => x.name === "Aubrey Shane Mabait"); assert.equal(pub.locked, true);
+  r = await raw("POST", `/api/ref/${pub.ref}/open`, null, "", freshIp()); assert.equal(r.s, 403);
   // password gifts are findable (flagged locked) but only open after the right password, checked on the server
   await sendG({ name: "Aubrey Locked", pwType: "Pet", pwHint: "Name of the dog", pwAnswer: "Biscuit", song: { id: "5bxb2SvQ2JJKpWHbfq5E1J", start: 45, end: 75, title: "Song" } });
   r = await sq("q=locked"); const lk = r.b.results[0]; assert.equal(lk.locked, true); assert.equal(lk.name, "Aubrey Locked");
@@ -752,6 +768,115 @@ const row = sql.prepare("SELECT message_enc FROM gifts LIMIT 1").get(); assert.m
   assert.equal((await raw("POST", "/api/me/photo/avatar", { data: "data:image/jpeg;base64," + "A".repeat(200_000) }, owner, freshIp())).s, 400); // too big
   r = await raw("DELETE", "/api/me/photo/avatar", null, owner, freshIp()); assert.equal(r.s, 200); assert.equal(r.b.user.avatar, ""); assert.ok(r.b.user.cover);
   assert.equal((await handleApi(new Request("https://t.test/api/me/photo/avatar", { headers: { cookie: owner } }), env)).status, 404);
+}
+
+// ---------- Ultimate Gift: uploads, pages, passwords, media download ----------
+{
+  const ck = await reg("ultra_1", "Ultra Sender One"), other = await reg("ultra_2", "Ultra Sender Two");
+  const jpeg = (n) => { const b = Buffer.alloc(n, 7); b[0] = 0xff; b[1] = 0xd8; b[2] = 0xff; return b; };
+  const upload = async (who, kind, mime, buf) => {
+    const rr = await raw("POST", "/api/media", { kind, mime, size: buf.length }, who, freshIp());
+    if (rr.s !== 201) return rr;
+    const { id, chunks, chunkSize } = rr.b;
+    for (let n = 0; n < chunks; n++) {
+      const c = await raw("POST", `/api/media/${id}/chunk/${n}`, { d: buf.subarray(n * chunkSize, (n + 1) * chunkSize).toString("base64") }, who, freshIp());
+      assert.equal(c.s, 200, JSON.stringify(c.b)); assert.equal(c.b.done, n === chunks - 1);
+    }
+    return { s: 201, b: { id, chunks } };
+  };
+  // uploads need an account and valid kinds, types, sizes and real file headers
+  assert.equal((await raw("POST", "/api/media", { kind: "image", mime: "image/jpeg", size: 10 }, "", freshIp())).s, 401);
+  assert.equal((await raw("POST", "/api/media", { kind: "image", mime: "image/png", size: 10 }, ck, freshIp())).s, 400);
+  assert.equal((await raw("POST", "/api/media", { kind: "image", mime: "image/jpeg", size: 9_000_000 }, ck, freshIp())).s, 400);
+  assert.equal((await raw("POST", "/api/media", { kind: "file", mime: "image/jpeg", size: 10 }, ck, freshIp())).s, 400);
+  const fake = await raw("POST", "/api/media", { kind: "image", mime: "image/jpeg", size: 100 }, ck, freshIp());
+  assert.equal((await raw("POST", `/api/media/${fake.b.id}/chunk/0`, { d: Buffer.alloc(100, 1).toString("base64") }, ck, freshIp())).s, 400); // not a JPEG
+  assert.equal((await raw("POST", `/api/media/${fake.b.id}/chunk/0`, { d: jpeg(50).toString("base64") }, ck, freshIp())).s, 400); // wrong size
+  assert.equal((await raw("POST", `/api/media/${fake.b.id}/chunk/0`, { d: jpeg(100).toString("base64") }, other, freshIp())).s, 404); // someone else's upload
+  const img = jpeg(700_000), img1 = await upload(ck, "image", "image/jpeg", img), img2 = await upload(ck, "image", "image/jpeg", jpeg(1000));
+  assert.equal(img1.b.chunks, 2);
+  const half = await raw("POST", "/api/media", { kind: "audio", mime: "audio/webm", size: 1000 }, ck, freshIp());   // started, never finished
+  const base = { name: "Una Ultra", title: "For you", category: "Just Because", design: "pink-box", delivery: "link", agree: true };
+  const pages = [{ text: "Page one", media: [img1.b.id] }, { text: "", media: [img2.b.id] }];
+  assert.equal((await raw("POST", "/api/gifts", { ...base, kind: "ultimate", pages }, "", freshIp())).s, 401);                       // guests can't make one
+  assert.equal((await raw("POST", "/api/gifts", { ...base, kind: "ultimate", pages: [pages[0]] }, ck, freshIp())).s, 400);           // 2 pages at least
+  assert.equal((await raw("POST", "/api/gifts", { ...base, kind: "ultimate", pages: [pages[0], { text: "" }] }, ck, freshIp())).s, 400); // empty page
+  assert.equal((await raw("POST", "/api/gifts", { ...base, kind: "ultimate", pages: [{ text: "x", media: [half.b.id] }, pages[0]] }, ck, freshIp())).s, 400); // unfinished upload
+  assert.equal((await raw("POST", "/api/gifts", { ...base, kind: "ultimate", pages }, other, freshIp())).s, 400);                    // not their uploads
+  assert.equal((await raw("POST", "/api/gifts", { ...base, kind: "ultimate", delivery: "search", noDefaultPw: true, pages }, ck, freshIp())).s, 400);  // public needs a password
+  const g = await raw("POST", "/api/gifts", { ...base, kind: "ultimate", pages }, ck, freshIp());
+  assert.equal(g.s, 201, JSON.stringify(g.b)); assert.equal(g.b.kind, "ultimate");
+  assert.equal((await raw("POST", "/api/gifts", { ...base, kind: "ultimate", pages }, ck, freshIp())).s, 400);                       // the files are used up now
+  const ref = g.b.recipientPath.split("/")[2];
+  r = await raw("GET", `/api/ref/${ref}/meta`, null, ""); assert.equal(r.b.kind, "ultimate"); assert.equal(r.b.passwordRequired, false);
+  r = await raw("POST", `/api/ref/${ref}/open`, null, ""); assert.equal(r.s, 200); assert.equal(r.b.kind, "ultimate"); assert.equal(r.b.pages.length, 2);
+  assert.equal(r.b.pages[0].text, "Page one"); assert.equal(r.b.pages[0].media[0].id, img1.b.id); assert.equal(r.b.pages[0].media[0].k, "image");
+  // the browser downloads the chunks and joins them: bytes must match what was uploaded
+  const got = [];
+  for (let n = 0; n < 2; n++) { const c = await raw("GET", `/api/ref/${ref}/media?id=${img1.b.id}&n=${n}`, null, ""); assert.equal(c.s, 200); got.push(Buffer.from(c.b.d, "base64")); }
+  assert.ok(Buffer.concat(got).equals(img));
+  assert.equal((await raw("GET", `/api/ref/${ref}/media?id=${img1.b.id}&n=2`, null, "")).s, 404);
+  assert.equal((await raw("GET", `/api/ref/${ref}/media?id=${half.b.id}&n=0`, null, "")).s, 404);          // not part of this gift
+  assert.equal((await raw("GET", `/api/ref/${ref}/media?id=../x&n=0`, null, "")).s, 400);
+  assert.equal((await raw("DELETE", `/api/media/${img1.b.id}`, null, ck, freshIp())).s, 404);              // attached files can't be removed
+  assert.match(sql.prepare("SELECT pages_enc FROM gifts WHERE id = ?").get(g.b.id).pages_enc, /^v1\./);  // pages are encrypted at rest
+  // a public Ultimate Gift with a password: found in search as an ultimate gift, and its files need the password too
+  const up = await upload(ck, "image", "image/jpeg", jpeg(500));
+  const pg = await raw("POST", "/api/gifts", { ...base, name: "Ulrika Wrapped", kind: "ultimate", delivery: "search", pwType: "Pet", pwHint: "Name", pwAnswer: "Rex", pages: [{ text: "a", media: [up.b.id] }, { text: "b" }] }, ck, freshIp());
+  assert.equal(pg.s, 201, JSON.stringify(pg.b));
+  r = await find("q=ulrika"); assert.equal(r.b.results.length, 1); assert.equal(r.b.results[0].kind, "ultimate"); assert.equal(r.b.results[0].locked, true);
+  const pref = r.b.results[0].ref;
+  assert.equal((await raw("GET", `/api/ref/${pref}/media?id=${up.b.id}&n=0`, null, "")).s, 403);
+  // an unfinished upload (and anything over a day old) is cleaned up; a user can remove their own unused upload
+  assert.equal((await raw("DELETE", `/api/media/${half.b.id}`, null, ck, freshIp())).s, 200);
+  sql.exec("UPDATE media SET created_at = 1 WHERE id = '" + img2.b.id + "' AND gift_id IS NULL"); // (attached files are never touched)
+  assert.ok(sql.prepare("SELECT COUNT(*) AS n FROM media WHERE id = ?").get(img2.b.id).n === 1);
+}
+
+// ---------- follows, people search, public profiles, edit ----------
+{
+  const al = await reg("alice_f1", "Alice Follower"), bo = await reg("bobby_f2", "Bobby Followed");
+  const A = fix("alice_f1"), B = fix("bobby_f2");
+  assert.equal((await raw("POST", `/api/users/${B}/follow`, null, "", freshIp())).s, 401);
+  assert.equal((await raw("POST", `/api/users/${B}/follow`, null, bo, freshIp())).s, 400);             // not yourself
+  assert.equal((await raw("POST", `/api/users/nobody_zz9/follow`, null, al, freshIp())).s, 404);
+  r = await raw("POST", `/api/users/${B}/follow`, null, al, freshIp()); assert.equal(r.s, 200); assert.equal(r.b.iFollow, true); assert.equal(r.b.followers, 1);
+  r = await raw("POST", `/api/users/${B}/follow`, null, al, freshIp()); assert.equal(r.b.followers, 1);   // twice is still one
+  r = await raw("GET", `/api/users/${B}`, null, al, freshIp()); assert.equal(r.b.iFollow, true); assert.equal(r.b.isMe, false); assert.equal(r.b.followers, 1);
+  r = await raw("GET", `/api/users/${A}`, null, bo, freshIp()); assert.equal(r.b.followsMe, true); assert.equal(r.b.following, 1);
+  r = await raw("GET", `/api/users/${B}`, null, bo, freshIp()); assert.equal(r.b.isMe, true);
+  r = await raw("GET", `/api/users/${B}/follows?kind=followers`, null, "", freshIp()); assert.deepEqual(r.b.items.map((x) => x.username), [A]); assert.deepEqual(Object.keys(r.b.items[0]).sort(), ["nickname", "username"]);
+  r = await raw("GET", `/api/users/${A}/follows?kind=following`, null, "", freshIp()); assert.deepEqual(r.b.items.map((x) => x.username), [B]);
+  r = await raw("GET", "/api/me/stats", null, al, freshIp()); assert.equal(r.b.following, 1); assert.equal(r.b.followers, 0);
+  // people search: by username or nickname, partial words, never every user for a wildcard
+  r = await raw("GET", "/api/users/search?q=follow", null, al, freshIp()); assert.equal(r.s, 200);
+  assert.deepEqual(r.b.items.map((x) => x.username).sort(), [A, B].sort());
+  assert.deepEqual(Object.keys(r.b.items[0]).sort(), ["followers", "following", "isMe", "nickname", "username"]);
+  assert.equal(r.b.items.find((x) => x.username === B).following, true); assert.equal(r.b.items.find((x) => x.username === A).isMe, true);
+  assert.equal((await raw("GET", "/api/users/search?q=a", null, "", freshIp())).s, 400);
+  assert.equal((await raw("GET", "/api/users/search?q=%25%25", null, "", freshIp())).s, 400);         // % is stripped, nothing left to search
+  assert.equal((await raw("GET", "/api/users/search?q=__", null, "", freshIp())).b.items.length, 0); // _ is a letter here, not a wildcard
+  r = await raw("DELETE", `/api/users/${B}/follow`, null, al, freshIp()); assert.equal(r.b.iFollow, false); assert.equal(r.b.followers, 0);
+  // edit a post: only the owner, same text rules, the "Edited" mark only when something changed
+  r = await raw("POST", "/api/posts", { kind: "text", body: "Hello there friends", caption: "" }, al, freshIp()); const pid = r.b.id;
+  assert.equal((await raw("PATCH", `/api/posts/${pid}`, { body: "Changed my mind" }, bo, freshIp())).s, 403);
+  assert.equal((await raw("PATCH", `/api/posts/${pid}`, { body: "visit www.example.com now" }, al, freshIp())).s, 400);
+  assert.equal((await raw("PATCH", `/api/posts/${pid}`, { body: "Hello there friends", caption: "" }, al, freshIp())).b.edited, false);
+  assert.equal((await raw("GET", "/api/feed", null, "", freshIp())).b.items.find((x) => x.id === pid).edited, false);
+  assert.equal((await raw("PATCH", `/api/posts/${pid}`, { body: "Changed my mind", caption: "new" }, al, freshIp())).b.edited, true);
+  const fp = (await raw("GET", "/api/feed", null, al, freshIp())).b.items.find((x) => x.id === pid);
+  assert.equal(fp.edited, true); assert.equal(fp.body, "Changed my mind"); assert.equal(fp.caption, "new"); assert.equal(fp.mine, true);
+  // edit a story
+  r = await raw("POST", "/api/stories", { title: "My story", pages: ["one", "two"] }, al, freshIp()); const sid = r.b.id;
+  assert.equal((await raw("PATCH", `/api/stories/${sid}`, { title: "x", pages: ["a"] }, bo, freshIp())).s, 403);
+  assert.equal((await raw("PATCH", `/api/stories/${sid}`, { title: "My story", pages: [] }, al, freshIp())).s, 400);
+  assert.equal((await raw("PATCH", `/api/stories/${sid}`, { title: "My story", pages: ["one", "two"] }, al, freshIp())).b.edited, false);
+  assert.equal((await raw("PATCH", `/api/stories/${sid}`, { title: "My better story", pages: ["one", "two", "three"] }, al, freshIp())).b.edited, true);
+  r = await raw("GET", `/api/stories/${sid}`, null, "", freshIp()); assert.equal(r.b.item.title, "My better story"); assert.deepEqual(r.b.item.pages, ["one", "two", "three"]); assert.equal(r.b.item.edited, true);
+  // "Posted": a person's posts and stories together, newest first, for anyone
+  r = await raw("GET", `/api/users/${A}/posts`, null, "", freshIp()); assert.deepEqual(r.b.items.map((x) => x.type), ["story", "post"]); assert.equal(r.b.next, null);
+  assert.equal(r.b.items[0].title, "My better story"); assert.equal(r.b.items[1].body, "Changed my mind");
+  assert.ok(!JSON.stringify(r.b).includes("user_id"));
 }
 
 console.log("API OK");

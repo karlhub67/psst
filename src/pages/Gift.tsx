@@ -3,6 +3,7 @@ import { GiftArt, type DesignId } from "../components/gifts";
 import LetterWithSong from "../components/Letter";
 import { spotifyApi, type SongClip } from "../components/Song";
 import Unwrap from "../components/Unwrap";
+import UltimateViewer, { type ViewPage } from "../components/UltimateViewer";
 import { BackIcon, ChatIcon, LockIcon, SmileIcon } from "../components/icons";
 import { Button, Card, HeartIcon, Sparkle, TextField } from "../components/ui";
 import { api, ApiError, useLoad, useSession } from "../lib/api";
@@ -14,7 +15,7 @@ type Meta = {
   role: "recipient" | "sender"; /** true when the logged-in sender opened their own recipient link */ owner?: boolean; design: DesignId; category: string; status: string; closed: boolean;
   passwordRequired: boolean; password: { type: string; hint: string } | null; locked: boolean; attemptsLeft: number;
 };
-type Opened = { title: string; message: string; hint: string; category: string; design: DesignId; song: SongClip | null };
+type Opened = { title: string; message: string; hint: string; category: string; design: DesignId; song: SongClip | null; kind?: string; pages?: ViewPage[] };
 
 /** A gift opened from inside the website (inbox, search...) has a back button. A gift opened from a shared link does not. */
 export default function Gift({ giftRef }: { giftRef: string }) {
@@ -41,6 +42,7 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
   const [content, setContent] = useState<Opened | null>(null);
   const [unlocked, setUnlocked] = useState(false);
   const [lockedNow, setLockedNow] = useState(false);
+  const [viewing, setViewing] = useState(true); // Ultimate Gift: the full-screen pages are showing
   const { me, loaded } = useSession();
   const want = new URLSearchParams(useSearch()).get("do"); // set when someone comes back from logging in: what they tapped before
   const autoDone = useRef(false);
@@ -126,6 +128,39 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
   const design = (content?.design ?? meta.data.design) as DesignId;
 
   const showLetter = phase === "open" && !!content;
+  const isUltimate = content?.kind === "ultimate";
+  // Buttons (and the guess / reaction boxes they open) sit right under the letter (or the Ultimate Gift's title), so nobody has to scroll to find them.
+  const actions = (
+              <>
+    {meta.data.owner ? (
+      <p role="note" className="mx-auto max-w-xs rounded-2xl border border-blush-300 bg-white/70 px-4 py-3 text-center text-sm text-ink/80">This is your own gift, so replying is turned off. Send the link to the person it's for.</p>
+    ) : (
+    <div className="flex justify-center gap-3">
+      <button type="button" onClick={() => tap("reply")} aria-label="Reply" className="press grid h-14 w-14 place-items-center rounded-full bg-blush-500 text-white shadow-lg shadow-blush-500/30"><ChatIcon className="h-7 w-7" /></button>
+      <button type="button" onClick={() => tap("guess")} aria-expanded={panel === "guess"} aria-label="Guess who" className="press grid h-14 w-14 place-items-center rounded-full border-2 border-blush-300 bg-white text-2xl font-bold text-blush-700">?</button>
+      <button type="button" onClick={() => tap("react")} aria-expanded={panel === "react"} aria-label="React" className="press grid h-14 w-14 place-items-center rounded-full border-2 border-blush-300 bg-white text-blush-700"><SmileIcon className="h-7 w-7" /></button>
+    </div>
+    )}
+      {panel === "guess" && (
+        <Card className="mt-4">
+          <TextField label="Who is it?" value={guess} onChange={(e) => setGuess(e.target.value)} maxLength={60} />
+          <Button className="mt-3" disabled={!guess.trim()} onClick={() => post({ text: guess.trim(), kind: "guess" }, `Your guess "${guess.trim()}" was sent.`)}>Send</Button>
+        </Card>
+      )}
+      {panel === "react" && (
+        <Card className="mt-4">
+          <div className="flex justify-center gap-2">
+            {reactions.map((r) => (
+              <button key={r} type="button" aria-label={`React ${r}`} className="grid h-12 w-12 place-items-center rounded-full text-2xl hover:bg-blush-100 focus-visible:outline-2 focus-visible:outline-blush-700"
+                onClick={() => post({ text: r, kind: "reaction" }, `Reaction ${r} sent.`)}>{r}</button>
+            ))}
+          </div>
+        </Card>
+      )}
+      {err && <p role="alert" className="mt-4 text-center text-sm font-medium text-red-700">{err}</p>}
+      {msg && <p role="status" className="mt-4 text-center text-sm text-blush-700">{msg}</p>}
+    </>
+  );
   return (
     <>
       {!showLetter && (
@@ -151,46 +186,29 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
       {/* The letter (and its song player) is created as soon as the gift's content arrives, while the unwrap animation is still
           playing, but kept out of sight until it ends. It is the same element before and after, so the song that started playing
           from the opening tap keeps playing. */}
-      {content && (
+      {content && !isUltimate && (
         <div inert={!showLetter} aria-hidden={!showLetter}
           className={showLetter ? `relative mx-auto max-w-xl overflow-x-clip px-4 pb-6 ${inApp ? "pt-14" : "pt-4"}` : "pointer-events-none fixed -left-[9999px] top-0 w-[360px] opacity-0"}>
           {showLetter && <Hearts />}
           <div className={showLetter ? "a-letter" : ""}>
-            <LetterWithSong data={content} song={content.song} autoPlay fit actions={(
-              // Buttons (and the guess / reaction boxes they open) sit right under the letter, so nobody has to scroll to find them.
-              <>
-              {meta.data.owner ? (
-                <p role="note" className="mx-auto max-w-xs rounded-2xl border border-blush-300 bg-white/70 px-4 py-3 text-center text-sm text-ink/80">This is your own gift, so replying is turned off. Send the link to the person it's for.</p>
-              ) : (
-              <div className="flex justify-center gap-3">
-                <button type="button" onClick={() => tap("reply")} aria-label="Reply" className="press grid h-14 w-14 place-items-center rounded-full bg-blush-500 text-white shadow-lg shadow-blush-500/30"><ChatIcon className="h-7 w-7" /></button>
-                <button type="button" onClick={() => tap("guess")} aria-expanded={panel === "guess"} aria-label="Guess who" className="press grid h-14 w-14 place-items-center rounded-full border-2 border-blush-300 bg-white text-2xl font-bold text-blush-700">?</button>
-                <button type="button" onClick={() => tap("react")} aria-expanded={panel === "react"} aria-label="React" className="press grid h-14 w-14 place-items-center rounded-full border-2 border-blush-300 bg-white text-blush-700"><SmileIcon className="h-7 w-7" /></button>
-              </div>
-              )}
-                {panel === "guess" && (
-                  <Card className="mt-4">
-                    <TextField label="Who is it?" value={guess} onChange={(e) => setGuess(e.target.value)} maxLength={60} />
-                    <Button className="mt-3" disabled={!guess.trim()} onClick={() => post({ text: guess.trim(), kind: "guess" }, `Your guess "${guess.trim()}" was sent.`)}>Send</Button>
-                  </Card>
-                )}
-                {panel === "react" && (
-                  <Card className="mt-4">
-                    <div className="flex justify-center gap-2">
-                      {reactions.map((r) => (
-                        <button key={r} type="button" aria-label={`React ${r}`} className="grid h-12 w-12 place-items-center rounded-full text-2xl hover:bg-blush-100 focus-visible:outline-2 focus-visible:outline-blush-700"
-                          onClick={() => post({ text: r, kind: "reaction" }, `Reaction ${r} sent.`)}>{r}</button>
-                      ))}
-                    </div>
-                  </Card>
-                )}
-                {err && <p role="alert" className="mt-4 text-center text-sm font-medium text-red-700">{err}</p>}
-                {msg && <p role="status" className="mt-4 text-center text-sm text-blush-700">{msg}</p>}
-              </>
-            )} />
+            <LetterWithSong data={content} song={content.song} autoPlay fit actions={actions} />
           </div>
 
         </div>
+      )}
+
+      {content && isUltimate && showLetter && (
+        <div className={`relative mx-auto max-w-xl px-4 pb-10 text-center ${inApp ? "pt-16" : "pt-10"}`}>
+          <Hearts />
+          <GiftArt design={design} className="mx-auto h-28 w-28" />
+          <h1 className="mt-2 font-display text-3xl text-blush-700">{content.title || "Your Ultimate Gift"}</h1>
+          <p className="mt-1 text-sm text-ink/70">{content.pages?.length ?? 0} pages</p>
+          <Button className="mt-4" onClick={() => setViewing(true)}>{viewing ? "Opening…" : "Watch again"}</Button>
+          <div className="mt-6">{actions}</div>
+        </div>
+      )}
+      {content && isUltimate && showLetter && viewing && (
+        <UltimateViewer refId={giftRef} title={content.title} intro={content.message} pages={content.pages ?? []} onClose={() => setViewing(false)} closeLabel="Done" />
       )}
     </>
   );

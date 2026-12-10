@@ -13,6 +13,7 @@ import Messages from "./pages/Messages";
 import Profile from "./pages/Profile";
 import Search from "./pages/Search";
 import Settings from "./pages/Settings";
+import UserProfile from "./pages/UserProfile";
 import Create from "./pages/Create";
 
 const routes: Record<string, ComponentType> = {
@@ -49,11 +50,11 @@ function NotFound() {
 export default function App() {
   const path = usePath();
   useEffect(() => { void refreshMe(); }, []);
-  const dyn = path.match(/^\/(gift|chat|story)\/([^/]+)$/);
+  const dyn = path.match(/^\/(gift|chat|story|u)\/([^/]+)$/);
   let page;
   if (dyn) {
     const r = decodeURIComponent(dyn[2]);
-    page = dyn[1] === "gift" ? <Gift key={r} giftRef={r} /> : dyn[1] === "story" ? <Home key={r} storyId={r} /> : <Chat key={r} giftRef={r} />;
+    page = dyn[1] === "gift" ? <Gift key={r} giftRef={r} /> : dyn[1] === "u" ? <UserProfile key={r} username={r} /> : dyn[1] === "story" ? <Home key={r} storyId={r} /> : <Chat key={r} giftRef={r} />;
   } else {
     const Page = routes[path] ?? NotFound;
     page = <Page />;
