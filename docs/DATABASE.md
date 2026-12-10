@@ -56,7 +56,7 @@ them itself on its first request (`ensureSchema`), you do not have to run the fi
 | `media` (`id` `m_…`, `owner_id`, `gift_id`, `kind`, `mime`, `size`, `chunks`, `got`, `created_at`) | A photo, video or voice note of an Ultimate Gift. `gift_id` stays `NULL` until the gift is sent; unattached uploads older than a day are deleted on the next upload. |
 | `media_chunks` (`media_id`, `n`, `data`) | The file in ~384 KB pieces, stored as base64 text. D1 has no file storage and R2 needs a card, so the pieces live here. The browser rejoins them to play them. |
 | `gifts.kind` | `card` (a Confession / Gift) or `ultimate`. |
-| `gifts.pages_enc` | AES-GCM encrypted JSON of an Ultimate Gift's pages (text, theme, file list). Same key as the rest of the gift. |
+| `gifts.pages_enc` | AES-GCM encrypted JSON `{ v: 2, pages: [{ t, c, l, m }], cover: { c }, end: { t, x, c } }`: each page's words, color, photo style and file list, the first page's color, and the last page's title, words and color. Older gifts store just the list of pages; both are read. Same key as the rest of the gift. |
 | `posts.edited_at`, `stories.edited_at` | `0` = never edited. Drives the "- Edited" mark next to the nickname. |
 
 Limits (all in `worker/lib/api.ts`): 2 to 200 pages, 600 characters per page, 4 files per page, 40 files and 60 MB per gift, 300 MB per account.

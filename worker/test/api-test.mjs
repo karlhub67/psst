@@ -797,20 +797,24 @@ const row = sql.prepare("SELECT message_enc FROM gifts LIMIT 1").get(); assert.m
   assert.equal(img1.b.chunks, 2);
   const half = await raw("POST", "/api/media", { kind: "audio", mime: "audio/webm", size: 1000 }, ck, freshIp());   // started, never finished
   const base = { name: "Una Ultra", title: "For you", category: "Just Because", design: "pink-box", delivery: "link", agree: true };
-  const pages = [{ text: "Page one", media: [img1.b.id] }, { text: "", media: [img2.b.id] }];
+  const pages = [{ text: "Page one", theme: 8, layout: "polaroid", media: [img1.b.id] }, { text: "", theme: 99, layout: "nonsense", media: [img2.b.id] }];
   assert.equal((await raw("POST", "/api/gifts", { ...base, kind: "ultimate", pages }, "", freshIp())).s, 401);                       // guests can't make one
   assert.equal((await raw("POST", "/api/gifts", { ...base, kind: "ultimate", pages: [pages[0]] }, ck, freshIp())).s, 400);           // 2 pages at least
   assert.equal((await raw("POST", "/api/gifts", { ...base, kind: "ultimate", pages: [pages[0], { text: "" }] }, ck, freshIp())).s, 400); // empty page
   assert.equal((await raw("POST", "/api/gifts", { ...base, kind: "ultimate", pages: [{ text: "x", media: [half.b.id] }, pages[0]] }, ck, freshIp())).s, 400); // unfinished upload
   assert.equal((await raw("POST", "/api/gifts", { ...base, kind: "ultimate", pages }, other, freshIp())).s, 400);                    // not their uploads
+  assert.equal((await raw("POST", "/api/gifts", { ...base, kind: "ultimate", pages, end: { title: "x".repeat(61) } }, ck, freshIp())).s, 400);   // last page title too long
   assert.equal((await raw("POST", "/api/gifts", { ...base, kind: "ultimate", delivery: "search", noDefaultPw: true, pages }, ck, freshIp())).s, 400);  // public needs a password
-  const g = await raw("POST", "/api/gifts", { ...base, kind: "ultimate", pages }, ck, freshIp());
+  const g = await raw("POST", "/api/gifts", { ...base, kind: "ultimate", pages, cover: { theme: 9 }, end: { title: "The end", text: "Love you", theme: 2 } }, ck, freshIp());
   assert.equal(g.s, 201, JSON.stringify(g.b)); assert.equal(g.b.kind, "ultimate");
   assert.equal((await raw("POST", "/api/gifts", { ...base, kind: "ultimate", pages }, ck, freshIp())).s, 400);                       // the files are used up now
   const ref = g.b.recipientPath.split("/")[2];
   r = await raw("GET", `/api/ref/${ref}/meta`, null, ""); assert.equal(r.b.kind, "ultimate"); assert.equal(r.b.passwordRequired, false);
   r = await raw("POST", `/api/ref/${ref}/open`, null, ""); assert.equal(r.s, 200); assert.equal(r.b.kind, "ultimate"); assert.equal(r.b.pages.length, 2);
   assert.equal(r.b.pages[0].text, "Page one"); assert.equal(r.b.pages[0].media[0].id, img1.b.id); assert.equal(r.b.pages[0].media[0].k, "image");
+  assert.equal(r.b.pages[0].layout, "polaroid"); assert.equal(r.b.pages[1].layout, "classic");               // a bad or missing layout becomes classic
+  assert.equal(r.b.pages[1].theme, 11); assert.equal(r.b.pages[0].theme, 8);                                  // 12 page colors (0-11), higher numbers are capped
+  assert.deepEqual(r.b.cover, { theme: 9 }); assert.deepEqual(r.b.end, { title: "The end", text: "Love you", theme: 2 }); // editable first and last page
   // the browser downloads the chunks and joins them: bytes must match what was uploaded
   const got = [];
   for (let n = 0; n < 2; n++) { const c = await raw("GET", `/api/ref/${ref}/media?id=${img1.b.id}&n=${n}`, null, ""); assert.equal(c.s, 200); got.push(Buffer.from(c.b.d, "base64")); }

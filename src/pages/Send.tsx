@@ -39,12 +39,12 @@ function validate(step: number, f: Form, pwOn: boolean, ultimate: boolean, pages
     if (!validSocialUrl(f.tiktok, "tiktok")) e.tiktok = "Use an https://tiktok.com link.";
   }
   if (step === 3) {
+    const se = songError(f.songUrl, f.songStart, f.songEnd);
+    if (se) e.song = se;
     if (ultimate) {
       const pe = pagesError(pages);
       if (pe) e.pages = pe;
     } else {
-      const se = songError(f.songUrl, f.songStart, f.songEnd);
-      if (se) e.song = se;
       if (!f.message.trim()) e.message = "Write your message.";
       if (f.message.length > MAX_MSG) e.message = `Keep it under ${MAX_MSG} characters.`;
     }
@@ -78,6 +78,8 @@ export default function Send({ ultimate = false }: { ultimate?: boolean }) {
   const [done, setDone] = useState<null | { recipientPath: string | null; senderPath: string }>(null);
   const [pages, setPages] = useState<DraftPage[]>(() => [newPage(0), newPage(1)]);
   const [preview, setPreview] = useState(false);
+  const [coverTheme, setCoverTheme] = useState(0);                                  // Ultimate Gift: the first page's color (its title and words are the gift's title and message)
+  const [end, setEnd] = useState({ title: "", text: "", theme: 3 });                  // Ultimate Gift: the last page
   const [busy, setBusy] = useState(false);
   const [sendErr, setSendErr] = useState("");
   const [usePw, setUsePw] = useState(() => !!saved?.usePw);
@@ -102,8 +104,8 @@ export default function Send({ ultimate = false }: { ultimate?: boolean }) {
     setBusy(true); setSendErr("");
     try {
       const { pwType, pwHint, pwAnswer, songUrl: _u, songStart: _s, songEnd: _e, songTitle: _t, songCover: _c, ...rest } = f;
-      const song = ultimate ? undefined : clip ?? undefined;
-      setDone(await api("/api/gifts", { method: "POST", body: { ...rest, ...(ultimate ? { kind: "ultimate", pages: toPayload(pages) } : {}), ...(pwOn ? { pwType, pwHint, pwAnswer } : {}), ...(song ? { song } : {}) } }));
+      const song = clip ?? undefined;
+      setDone(await api("/api/gifts", { method: "POST", body: { ...rest, ...(ultimate ? { kind: "ultimate", pages: toPayload(pages), cover: { theme: coverTheme }, end: { title: end.title.trim(), text: end.text.trim(), theme: end.theme } } : {}), ...(pwOn ? { pwType, pwHint, pwAnswer } : {}), ...(song ? { song } : {}) } }));
       if (!ultimate) clearDraft();
     } catch (x) { setSendErr(x instanceof Error ? x.message : "Something went wrong."); }
     finally { setBusy(false); }
@@ -197,13 +199,16 @@ export default function Send({ ultimate = false }: { ultimate?: boolean }) {
             </>)}
             {step === 3 && (<>
               <h2 className="font-display text-2xl">{ultimate ? "Your pages" : "Your message"}</h2>
-              <TextField label="Title" optional value={f.title} onChange={(e) => set("title", e.target.value)} maxLength={60} />
+              {!ultimate && <TextField label="Title" optional value={f.title} onChange={(e) => set("title", e.target.value)} maxLength={60} />}
               <SelectField label="Category" optional value={f.category} onChange={(e) => set("category", e.target.value)}>
                 {categories.map((c) => <option key={c}>{c}</option>)}
               </SelectField>
               {ultimate ? (<>
                 <TextField label="Clue" optional value={f.hint} onChange={(e) => set("hint", e.target.value)} maxLength={120} placeholder="e.g. We sit near each other in class" />
-                <UltimateEditor pages={pages} setPages={setPages} error={errs.pages} />
+                <UltimateEditor pages={pages} setPages={setPages} error={errs.pages}
+                  cover={{ title: f.title, text: f.message, theme: coverTheme }} setCover={(c) => { set("title", c.title); set("message", c.text); setCoverTheme(c.theme); }}
+                  end={end} setEnd={setEnd} />
+                <SongSection value={f} onChange={(patch) => setF((p) => ({ ...p, ...patch }))} error={errs.song} />
                 <Button variant="outline" className="w-full" onClick={() => setPreview(true)} disabled={pages.every((p) => !p.text.trim() && p.media.length === 0)}>Preview it</Button>
               </>) : (<>
               <TextArea label="Message" value={f.message} onChange={(e) => set("message", e.target.value)} error={errs.message} maxLength={MAX_MSG + 200}
@@ -273,7 +278,7 @@ export default function Send({ ultimate = false }: { ultimate?: boolean }) {
           </div>
         </Card>
         {!wide && step === 3 && letter && <div className="a-fade mt-6">{letter}</div>}
-        {preview && <UltimateViewer refId="preview" title={f.title} pages={toViewPages(pages)} onClose={() => setPreview(false)} closeLabel="Back to editing" />}
+        {preview && <UltimateViewer refId="preview" title={f.title} intro={f.message} pages={toViewPages(pages)} coverTheme={coverTheme} endTitle={end.title} endText={end.text} endTheme={end.theme} song={clip} onClose={() => setPreview(false)} closeLabel="Back to editing" />}
         <div className="mt-4">{sendErr && <p role="alert" className="text-sm font-medium text-red-700">{sendErr}</p>}</div>
       </div>
 

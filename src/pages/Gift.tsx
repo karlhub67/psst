@@ -15,7 +15,7 @@ type Meta = {
   role: "recipient" | "sender"; /** true when the logged-in sender opened their own recipient link */ owner?: boolean; design: DesignId; category: string; status: string; closed: boolean;
   passwordRequired: boolean; password: { type: string; hint: string } | null; locked: boolean; attemptsLeft: number;
 };
-type Opened = { title: string; message: string; hint: string; category: string; design: DesignId; song: SongClip | null; kind?: string; pages?: ViewPage[] };
+type Opened = { title: string; message: string; hint: string; category: string; design: DesignId; song: SongClip | null; kind?: string; pages?: ViewPage[]; cover?: { theme: number } | null; end?: { title: string; text: string; theme: number } | null };
 
 /** A gift opened from inside the website (inbox, search...) has a back button. A gift opened from a shared link does not. */
 export default function Gift({ giftRef }: { giftRef: string }) {
@@ -169,7 +169,7 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
             <Sparkle className="mx-auto h-6 w-6 text-amber-300" />
             <h1 className="mt-2 font-display text-3xl text-blush-700">A secret for you</h1>
             {phase === "opening" && content ? (
-              <div className="mt-6"><Unwrap design={design} /></div>
+              <div className="mt-6"><Unwrap design={design} noLetter={content.kind === "ultimate"} /></div>
             ) : (
               <button type="button" disabled={phase === "opening"} onClick={openIt}
                 className="mt-6 rounded-3xl p-2 focus-visible:outline-2 focus-visible:outline-blush-700" aria-label="Open the gift">
@@ -208,7 +208,7 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
         </div>
       )}
       {content && isUltimate && showLetter && viewing && (
-        <UltimateViewer refId={giftRef} title={content.title} intro={content.message} pages={content.pages ?? []} onClose={() => setViewing(false)} closeLabel="Done" />
+        <UltimateViewer refId={giftRef} title={content.title} intro={content.message} pages={content.pages ?? []} coverTheme={content.cover?.theme} endTitle={content.end?.title} endText={content.end?.text} endTheme={content.end?.theme} song={content.song} onClose={() => setViewing(false)} closeLabel="Done" />
       )}
     </>
   );

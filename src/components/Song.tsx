@@ -248,7 +248,7 @@ function useYouTubeClip(song: SongClip, autoPlay: boolean, enabled: boolean) {
 const WAVE = "M0 12 Q4 2 8 12 T16 12 T24 12 T32 12 T40 12 T48 12 T56 12 T64 12 T72 12 T80 12 T88 12 T96 12";
 
 /** The song card: a small "Spotify" link on top, then the music ribbon (note icon, wave, play button) and a thin progress line. */
-export default function SongBar({ song, className = "", autoPlay = false }: { song: SongClip; className?: string; autoPlay?: boolean }) {
+export default function SongBar({ song, className = "", autoPlay = false, compact = false, hold = false }: { song: SongClip; className?: string; autoPlay?: boolean; compact?: boolean; hold?: boolean }) {
   const isYt = song.src === "youtube";
   const sp = useClip(song, autoPlay, !isYt);
   const yt = useYouTubeClip(song, autoPlay, isYt);
@@ -256,6 +256,37 @@ export default function SongBar({ song, className = "", autoPlay = false }: { so
   const frac = clipProgress(song, pos);
   const cover = song.cover || (isYt ? `https://i.ytimg.com/vi/${song.id}/mqdefault.jpg` : undefined);
   const [coverBad, setCoverBad] = useState(false);
+
+  // `hold` pauses the song while something else makes sound (a video or voice note in an Ultimate Gift) and carries on when it stops.
+  const resume = useRef(false);
+  const toggleRef = useRef(toggle);
+  toggleRef.current = toggle;
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+  useEffect(() => {
+    if (hold) { if (playingRef.current) { resume.current = true; toggleRef.current(); } }
+    else if (resume.current) { resume.current = false; toggleRef.current(); }
+  }, [hold]);
+
+  const hiddenPlayer = <div ref={host} aria-hidden="true" className={`pointer-events-none fixed -left-[400px] top-0 overflow-hidden opacity-0 ${isYt ? "h-[200px] w-[200px]" : "h-20 w-[300px]"}`} />;
+  if (compact) {
+    // A slim pill: cover, title, play / pause. Used over the pages of an Ultimate Gift.
+    return (
+      <div className={`flex h-10 max-w-full items-center gap-2 rounded-full bg-black/40 p-1 pr-1 text-white shadow-lg backdrop-blur ${className}`}>
+        <span className="grid h-8 w-8 shrink-0 place-items-center overflow-hidden rounded-full bg-white/20">
+          {cover && !coverBad
+            ? <img src={cover} alt="" draggable={false} referrerPolicy="no-referrer" onError={() => setCoverBad(true)} className={`h-full w-full object-cover ${playing ? "a-spin" : ""}`} />
+            : <MusicIcon className="h-4 w-4" />}
+        </span>
+        <span className="min-w-0 flex-1 truncate text-xs font-semibold">{blocked && !playing ? "Tap to play song" : song.title || "Our song"}</span>
+        <button type="button" onClick={toggle} disabled={!ready} aria-label={playing ? "Pause the song" : "Play the song"}
+          className={`press grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white text-blush-700 disabled:opacity-50 ${blocked && !playing ? "a-pulse" : ""}`}>
+          {playing ? <PauseIcon className="h-4 w-4" /> : <PlayIcon className="h-4 w-4" />}
+        </button>
+        {hiddenPlayer}
+      </div>
+    );
+  }
   return (
     <div className={`w-full ${className}`}>
       {blocked && !playing && (
@@ -294,7 +325,7 @@ export default function SongBar({ song, className = "", autoPlay = false }: { so
       {dbg && <p className="mt-1 break-all rounded bg-ink/90 p-1 text-center font-mono text-[10px] text-white">{dbg}</p>}
       {preview && <p role="note" className="mt-1 text-center text-[11px] text-ink/60">Spotify is playing a short preview of its own choice. Log in to Spotify in this browser to hear the part picked for you.</p>}
       {/* The player itself stays out of sight; it only makes the sound. */}
-      <div ref={host} aria-hidden="true" className={`pointer-events-none fixed -left-[400px] top-0 overflow-hidden opacity-0 ${isYt ? "h-[200px] w-[200px]" : "h-20 w-[300px]"}`} />
+      {hiddenPlayer}
     </div>
   );
 }

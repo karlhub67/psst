@@ -2,9 +2,9 @@ import { designKind, GiftArt, SEAL, tint, type DesignId } from "./gifts";
 
 /** The opening scene (about 2.4 seconds). Box: shake, bow and lid float away, box sinks, letter rises.
  *  Card: the seal peels off, the envelope opens into the card, the letter rises. */
-export default function Unwrap({ design }: { design: DesignId }) {
+export default function Unwrap({ design, noLetter = false }: { design: DesignId; noLetter?: boolean }) {
   const filter = tint[design] || undefined;
-  const letter = (
+  const letter = noLetter ? null : (
     <img src="/art/letter.webp" alt="" draggable={false} className="u-letter absolute left-1/2 top-[8%] w-[46%] -translate-x-1/2 rounded-md shadow-xl" />
   );
   if (designKind(design) === "box") {

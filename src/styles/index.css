@@ -130,3 +130,9 @@ html[data-theme="mono"] [class*="bg-amber-"], html[data-theme="mono"] [class*="b
 /* Pictures and art lose their colour. The letter paper stays a pale sheet, so its text is black on it. */
 html[data-theme="mono"] img, html[data-theme="mono"] [style*="filter"], html[data-theme="mono"] [style*="letter.webp"] { filter: grayscale(1) !important; }
 html[data-theme="mono"] .letter-paper { --color-ink: #000; --color-blush-700: #000; --color-blush-500: #000; --color-blush-300: #555; --color-lilac-100: #ddd; }
+
+/* Ultimate Gift: the round song cover turns while the song plays, and the "tap to play" button pulses. */
+@keyframes spin-slow { to { transform: rotate(360deg) } }
+@keyframes soft-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(255, 255, 255, .75) } 50% { box-shadow: 0 0 0 8px rgba(255, 255, 255, 0) } }
+.a-spin { animation: spin-slow 8s linear infinite; }
+.a-pulse { animation: soft-pulse 1.6s ease-out infinite; }

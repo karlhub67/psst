@@ -53,6 +53,8 @@ const MIN_BIG_PAGES = 2;
 const MAX_BIG_PAGES = 200;
 const MAX_BIG_TEXT = 600;
 const MAX_PAGE_MEDIA = 4;
+const MAX_THEME = 11; // 12 page colors
+const PAGE_LAYOUTS = ["classic", "polaroid", "booth", "romantic", "scrapbook"]; // how a page arranges its photos
 const MAX_GIFT_MEDIA = 40;
 const MAX_GIFT_MEDIA_BYTES = 60_000_000;
 const MAX_USER_MEDIA_BYTES = 300_000_000;
@@ -706,9 +708,10 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       if (delivery === "search" && !hasPw) throw bad("A public gift needs a password, so only the right person can open it.");
 
       // Ultimate Gift pages: text and/or up to 4 uploaded files per page. Files must be the caller's own, fully uploaded, and not used yet.
-      type BigPage = { t: string; c: number; m: { id: string; k: string; mime: string; size: number; chunks: number }[] };
+      type BigPage = { t: string; c: number; l: string; m: { id: string; k: string; mime: string; size: number; chunks: number }[] };
       const bigPages: BigPage[] = [];
       let attachIds: string[] = [];
+      let bigExtras: { cover: { c: number }; end: { t: string; x: string; c: number } } = { cover: { c: 0 }, end: { t: "", x: "", c: 3 } };
       if (ultimate) {
         const owner = need();
         if (!Array.isArray(b.pages) || b.pages.length < MIN_BIG_PAGES) throw bad(`An Ultimate Gift needs at least ${MIN_BIG_PAGES} pages.`);
@@ -720,9 +723,10 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
           const ids = Array.isArray(o.media) ? o.media.filter((v: unknown): v is string => typeof v === "string" && /^m_[A-Za-z0-9_-]{10,40}$/.test(v)) : [];
           if (ids.length > MAX_PAGE_MEDIA) throw bad(`Page ${i + 1} can have up to ${MAX_PAGE_MEDIA} photos, videos or voice notes.`);
           if (!t && ids.length === 0) throw bad(`Page ${i + 1} is empty.`);
-          const theme = typeof o.theme === "number" && Number.isInteger(o.theme) ? Math.min(7, Math.max(0, o.theme)) : i % 8;
+          const theme = typeof o.theme === "number" && Number.isInteger(o.theme) ? Math.min(MAX_THEME, Math.max(0, o.theme)) : i % 8;
+          const layout = typeof o.layout === "string" && PAGE_LAYOUTS.includes(o.layout) ? o.layout : "classic";
           wanted.push(...ids);
-          return { t, c: theme, ids };
+          return { t, c: theme, l: layout, ids };
         });
         if (new Set(wanted).size !== wanted.length) throw bad("A photo, video or voice note can only be used once.");
         if (wanted.length > MAX_GIFT_MEDIA) throw bad(`An Ultimate Gift can have up to ${MAX_GIFT_MEDIA} photos, videos and voice notes in total.`);
@@ -740,8 +744,13 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
           bytes += r.size;
         }
         if (bytes > MAX_GIFT_MEDIA_BYTES) throw bad("The photos, videos and voice notes are too big in total. Remove a few.");
-        for (const d of draft) bigPages.push({ t: d.t, c: d.c, m: d.ids.map((id) => { const r = found.get(id)!; return { id, k: r.kind, mime: r.mime, size: r.size, chunks: r.chunks }; }) });
+        for (const d of draft) bigPages.push({ t: d.t, c: d.c, l: d.l, m: d.ids.map((id) => { const r = found.get(id)!; return { id, k: r.kind, mime: r.mime, size: r.size, chunks: r.chunks }; }) });
         attachIds = wanted;
+        // The first page (colour; its title and words are the gift's title and message) and the last page (its own title, words and colour).
+        const ci = (b.cover && typeof b.cover === "object" ? b.cover : {}) as Record<string, unknown>;
+        const ei = (b.end && typeof b.end === "object" ? b.end : {}) as Record<string, unknown>;
+        const themeOf = (v: unknown, d: number) => (typeof v === "number" && Number.isInteger(v) ? Math.min(MAX_THEME, Math.max(0, v)) : d);
+        bigExtras = { cover: { c: themeOf(ci.theme, 0) }, end: { t: str(ei.title, 60, "Last page title"), x: str(ei.text, 200, "Last page words"), c: themeOf(ei.theme, 3) } };
       }
 
       // Optional song clip: a Spotify track id plus a start and end in seconds. The clip may be at most 45 seconds long.
@@ -785,7 +794,7 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
           .bind(id, user?.id ?? null, recipientId, await hmacHex(env.SESSION_SECRET, "access:" + rToken), await hmacHex(env.SESSION_SECRET, "sender:" + sToken),
             null, design, category, delivery, delivery === "search" ? 1 : 0,
             await encrypt(K, JSON.stringify({ name, birthday, ...soc, ...(song ? { song } : {}) })), await encrypt(K, title), await encrypt(K, message), await encrypt(K, hint), Date.now(),
-            await encrypt(K, pwType), await encrypt(K, pwHint), pw.hash, pw.salt, ultimate ? "ultimate" : "card", ultimate ? await encrypt(K, JSON.stringify(bigPages)) : ""),
+            await encrypt(K, pwType), await encrypt(K, pwHint), pw.hash, pw.salt, ultimate ? "ultimate" : "card", ultimate ? await encrypt(K, JSON.stringify({ v: 2, pages: bigPages, ...bigExtras })) : ""),
       ];
       if (attachIds.length) stmts.push(env.DB.prepare(`UPDATE media SET gift_id = ? WHERE id IN (${attachIds.map(() => "?").join(",")})`).bind(id, ...attachIds));
       // Searchable gifts: keep only a keyed hash of each normalized social handle, for the exact-match search filter.
@@ -890,12 +899,21 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         let song: unknown = null;
         try { song = (JSON.parse(await decrypt(K, gift.meta_enc)) as { song?: unknown }).song ?? null; } catch { /* no song */ }
         let pages: unknown[] = [];
+        let cover: { theme: number } | null = null;
+        let end: { title: string; text: string; theme: number } | null = null;
         if (gift.kind === "ultimate" && gift.pages_enc) {
           try {
-            pages = (JSON.parse(await decrypt(K, gift.pages_enc)) as { t: string; c: number; m: unknown[] }[]).map((pg) => ({ text: pg.t, theme: pg.c, media: pg.m }));
+            // Gifts made before the first/last page could be edited stored a plain list of pages; newer ones store { pages, cover, end }.
+            const raw = JSON.parse(await decrypt(K, gift.pages_enc)) as { t: string; c: number; l?: string; m: unknown[] }[] | { pages: { t: string; c: number; l?: string; m: unknown[] }[]; cover?: { c: number }; end?: { t: string; x: string; c: number } };
+            const list = Array.isArray(raw) ? raw : raw.pages;
+            pages = list.map((pg) => ({ text: pg.t, theme: pg.c, layout: pg.l ?? "classic", media: pg.m }));
+            if (!Array.isArray(raw)) {
+              if (raw.cover) cover = { theme: raw.cover.c };
+              if (raw.end) end = { title: raw.end.t, text: raw.end.x, theme: raw.end.c };
+            }
           } catch { /* unreadable pages: shown as an empty gift */ }
         }
-        return json({ kind: gift.kind, pages, title: await decrypt(K, gift.title_enc), message: await decrypt(K, gift.message_enc), hint: await decrypt(K, gift.hint_enc), category: gift.category, design: gift.design, song });
+        return json({ kind: gift.kind, pages, cover, end, title: await decrypt(K, gift.title_enc), message: await decrypt(K, gift.message_enc), hint: await decrypt(K, gift.hint_enc), category: gift.category, design: gift.design, song });
       }
 
       // One chunk (about 512 KB, base64) of a photo, video or voice note of an Ultimate Gift: /api/ref/<ref>/media?id=m_...&n=0
