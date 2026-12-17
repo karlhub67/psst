@@ -92,7 +92,7 @@ export default function LetterWithSong({ data, song, preview = false, autoPlay =
         <div inert={zoomed} aria-hidden={zoomed || undefined}
           className={`w-full max-w-sm transition-opacity duration-300 landscape:md:flex-1 ${zoomed ? "pointer-events-none opacity-0" : ""}`}>
           {actions}
-          {song && <SongBar key={`${song.id}-${song.start}-${song.end}`} song={song} autoPlay={autoPlay} className={actions ? "mt-3" : ""} />}
+          {song && <SongBar key={`${song.id}-${song.start}-${song.end}`} song={song} autoPlay={autoPlay} className={`!bg-blush-500 mx-auto w-fit ${actions ? "mt-3" : ""}`} />}
           {children}
         </div>
       )}

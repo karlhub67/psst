@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { clipProgress, clipStep, msUntilEnd, needSeekOnPlay } from "../lib/clip";
-import { fmtTime } from "../lib/validate";
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
+import { clipStep, msUntilEnd, needSeekOnPlay } from "../lib/clip";
 import { MusicIcon, PauseIcon, PlayIcon } from "./icons";
 
 export type SongClip = { id: string; start: number; end: number; title: string; cover?: string; src?: "youtube" };
@@ -245,15 +244,48 @@ function useYouTubeClip(song: SongClip, autoPlay: boolean, enabled: boolean) {
   return { host, ready, playing, pos, toggle, blocked, preview: false, dbg: "" };
 }
 
-const WAVE = "M0 12 Q4 2 8 12 T16 12 T24 12 T32 12 T40 12 T48 12 T56 12 T64 12 T72 12 T80 12 T88 12 T96 12";
+export type SongControl = { tap(): void; stop(): void };
+export type SongState = { playing: boolean; ready: boolean; blocked: boolean; preview: boolean; waiting: boolean };
 
-/** The song card: a small "Spotify" link on top, then the music ribbon (note icon, wave, play button) and a thin progress line. */
-export default function SongBar({ song, className = "", autoPlay = false, compact = false, hold = false }: { song: SongClip; className?: string; autoPlay?: boolean; compact?: boolean; hold?: boolean }) {
+/** The sound of the 3D record player. It draws nothing (the player itself stays out of sight); the gift scene shows the record and
+ *  sends taps here through `control`. A tap before the player is ready is remembered and plays as soon as it is. */
+export function SongHost({ song, control, onState }: { song: SongClip; control: MutableRefObject<SongControl | null>; onState: (s: SongState) => void }) {
+  const isYt = song.src === "youtube";
+  const sp = useClip(song, false, !isYt);
+  const yt = useYouTubeClip(song, false, isYt);
+  const p = isYt ? yt : sp;
+  const pr = useRef(p);
+  pr.current = p;
+  const want = useRef(false);
+  const [waiting, setWaiting] = useState(false);
+  useEffect(() => {
+    control.current = {
+      tap() {
+        const c = pr.current;
+        if (c.playing) { c.toggle(); return; }
+        if (!c.ready) { want.current = true; setWaiting(true); return; }
+        c.toggle();
+      },
+      stop() { want.current = false; setWaiting(false); if (pr.current.playing) pr.current.toggle(); },
+    };
+    return () => { control.current = null; };
+  }, [control]);
+  useEffect(() => {
+    if (p.ready && want.current) { want.current = false; setWaiting(false); p.toggle(); }
+  }, [p.ready]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    onState({ playing: p.playing, ready: p.ready, blocked: p.blocked, preview: p.preview, waiting });
+  }, [p.playing, p.ready, p.blocked, p.preview, waiting]); // eslint-disable-line react-hooks/exhaustive-deps
+  return <div ref={p.host} aria-hidden="true" className={`pointer-events-none fixed -left-[400px] top-0 overflow-hidden opacity-0 ${isYt ? "h-[200px] w-[200px]" : "h-20 w-[300px]"}`} />;
+}
+
+/** A slim pill: cover, title, play / pause. Used over the pages of an Ultimate Gift and in the sender's preview.
+ *  (The received gift uses the 3D record player instead.) */
+export default function SongBar({ song, className = "", autoPlay = false, hold = false }: { song: SongClip; className?: string; autoPlay?: boolean; hold?: boolean }) {
   const isYt = song.src === "youtube";
   const sp = useClip(song, autoPlay, !isYt);
   const yt = useYouTubeClip(song, autoPlay, isYt);
-  const { host, ready, playing, pos, toggle, blocked, preview, dbg } = isYt ? yt : sp;
-  const frac = clipProgress(song, pos);
+  const { host, ready, playing, toggle, blocked } = isYt ? yt : sp;
   const cover = song.cover || (isYt ? `https://i.ytimg.com/vi/${song.id}/mqdefault.jpg` : undefined);
   const [coverBad, setCoverBad] = useState(false);
 
@@ -268,64 +300,19 @@ export default function SongBar({ song, className = "", autoPlay = false, compac
     else if (resume.current) { resume.current = false; toggleRef.current(); }
   }, [hold]);
 
-  const hiddenPlayer = <div ref={host} aria-hidden="true" className={`pointer-events-none fixed -left-[400px] top-0 overflow-hidden opacity-0 ${isYt ? "h-[200px] w-[200px]" : "h-20 w-[300px]"}`} />;
-  if (compact) {
-    // A slim pill: cover, title, play / pause. Used over the pages of an Ultimate Gift.
-    return (
-      <div className={`flex h-10 max-w-full items-center gap-2 rounded-full bg-black/40 p-1 pr-1 text-white shadow-lg backdrop-blur ${className}`}>
-        <span className="grid h-8 w-8 shrink-0 place-items-center overflow-hidden rounded-full bg-white/20">
-          {cover && !coverBad
-            ? <img src={cover} alt="" draggable={false} referrerPolicy="no-referrer" onError={() => setCoverBad(true)} className={`h-full w-full object-cover ${playing ? "a-spin" : ""}`} />
-            : <MusicIcon className="h-4 w-4" />}
-        </span>
-        <span className="min-w-0 flex-1 truncate text-xs font-semibold">{blocked && !playing ? "Tap to play song" : song.title || "Our song"}</span>
-        <button type="button" onClick={toggle} disabled={!ready} aria-label={playing ? "Pause the song" : "Play the song"}
-          className={`press grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white text-blush-700 disabled:opacity-50 ${blocked && !playing ? "a-pulse" : ""}`}>
-          {playing ? <PauseIcon className="h-4 w-4" /> : <PlayIcon className="h-4 w-4" />}
-        </button>
-        {hiddenPlayer}
-      </div>
-    );
-  }
   return (
-    <div className={`w-full ${className}`}>
-      {blocked && !playing && (
-        <button type="button" onClick={toggle} className="press mb-2 flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-blush-500 px-4 text-sm font-bold text-white shadow-md shadow-blush-500/40">
-          <PlayIcon className="h-5 w-5" />Tap to play song
-        </button>
-      )}
-      <div className="mb-1.5 flex justify-end">
-        <a href={isYt ? `https://www.youtube.com/watch?v=${song.id}` : `https://open.spotify.com/track/${song.id}`} target="_blank" rel="noopener noreferrer"
-          className="press inline-flex min-h-9 items-center gap-1.5 rounded-full border border-blush-300 bg-white/80 px-3 text-xs font-bold text-blush-700 hover:bg-blush-100">
-          <MusicIcon className="h-4 w-4" />{isYt ? "YouTube" : "Spotify"}
-        </a>
-      </div>
-      <div className="rounded-full border-2 border-blush-300 bg-gradient-to-r from-blush-100 via-blush-50 to-lilac-100 p-1.5 shadow-md shadow-blush-300/30">
-        <div className="flex items-center gap-2">
-          {/* The song's own cover picture (from Spotify) sits where the plain note icon used to be. */}
-          <span className="grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-2xl border-2 border-blush-300 bg-blush-100 text-blush-500">
-            {cover && !coverBad
-              ? <img src={cover} alt="" draggable={false} referrerPolicy="no-referrer" onError={() => setCoverBad(true)} className="h-full w-full object-cover" />
-              : <MusicIcon className="h-6 w-6" />}
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-xs font-bold text-ink/80">{song.title || "Our song"}</p>
-            <svg viewBox="0 0 96 24" preserveAspectRatio="none" className="mt-0.5 h-5 w-full text-blush-500" aria-hidden="true">
-              <path d={WAVE} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className={playing ? "u-wave" : ""} />
-            </svg>
-          </div>
-          <button type="button" onClick={toggle} disabled={!ready} aria-label={playing ? "Pause" : "Play the song"}
-            className="press grid h-12 w-12 shrink-0 place-items-center rounded-full bg-blush-500 text-white shadow-md shadow-blush-500/40 disabled:opacity-50">
-            {playing ? <PauseIcon className="h-6 w-6" /> : <PlayIcon className="h-6 w-6" />}
-          </button>
-        </div>
-      </div>
-      <div className="mx-4 mt-1.5 h-1 overflow-hidden rounded-full bg-blush-100"><div className="h-full rounded-full bg-blush-500 transition-[width] duration-300" style={{ width: `${frac * 100}%` }} /></div>
-      <p className="mt-1 text-center text-[11px] text-ink/50">{preview ? "Preview" : `${fmtTime(song.start)} – ${fmtTime(song.end)}`}</p>
-      {dbg && <p className="mt-1 break-all rounded bg-ink/90 p-1 text-center font-mono text-[10px] text-white">{dbg}</p>}
-      {preview && <p role="note" className="mt-1 text-center text-[11px] text-ink/60">Spotify is playing a short preview of its own choice. Log in to Spotify in this browser to hear the part picked for you.</p>}
-      {/* The player itself stays out of sight; it only makes the sound. */}
-      {hiddenPlayer}
+    <div className={`flex h-10 max-w-full items-center gap-2 rounded-full bg-black/40 p-1 pr-1 text-white shadow-lg backdrop-blur ${className}`}>
+      <span className="grid h-8 w-8 shrink-0 place-items-center overflow-hidden rounded-full bg-white/20">
+        {cover && !coverBad
+          ? <img src={cover} alt="" draggable={false} referrerPolicy="no-referrer" onError={() => setCoverBad(true)} className={`h-full w-full object-cover ${playing ? "a-spin" : ""}`} />
+          : <MusicIcon className="h-4 w-4" />}
+      </span>
+      <span className="min-w-0 flex-1 truncate text-xs font-semibold">{blocked && !playing ? "Tap to play song" : song.title || "Our song"}</span>
+      <button type="button" onClick={toggle} disabled={!ready} aria-label={playing ? "Pause the song" : "Play the song"}
+        className={`press grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white text-blush-700 disabled:opacity-50 ${blocked && !playing ? "a-pulse" : ""}`}>
+        {playing ? <PauseIcon className="h-4 w-4" /> : <PlayIcon className="h-4 w-4" />}
+      </button>
+      <div ref={host} aria-hidden="true" className={`pointer-events-none fixed -left-[400px] top-0 overflow-hidden opacity-0 ${isYt ? "h-[200px] w-[200px]" : "h-20 w-[300px]"}`} />
     </div>
   );
 }

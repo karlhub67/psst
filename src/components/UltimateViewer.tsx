@@ -250,7 +250,7 @@ export default function UltimateViewer({ refId, title, intro, pages, coverTheme 
       )}
       {song && (
         <div className="pointer-events-none absolute inset-x-14 top-[max(2rem,calc(env(safe-area-inset-top)+1.4rem))] z-20 flex justify-center">
-          <div className="pointer-events-auto max-w-full"><SongBar key={`${song.id}-${song.start}-${song.end}`} song={song} autoPlay compact hold={playing.length > 0} /></div>
+          <div className="pointer-events-auto max-w-full"><SongBar key={`${song.id}-${song.start}-${song.end}`} song={song} autoPlay hold={playing.length > 0} /></div>
         </div>
       )}
 

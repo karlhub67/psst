@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import GiftStage from "../components/GiftStage";
 import { GiftArt, type DesignId } from "../components/gifts";
 import LetterWithSong from "../components/Letter";
 import { spotifyApi, type SongClip } from "../components/Song";
@@ -42,6 +43,8 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
   const [content, setContent] = useState<Opened | null>(null);
   const [unlocked, setUnlocked] = useState(false);
   const [lockedNow, setLockedNow] = useState(false);
+  const [flat, setFlat] = useState(false); // the browser can't draw the 3D gift: use the flat version
+  const [resetKey, setResetKey] = useState(0); // bumped when opening failed, so the 3D box closes again
   const [viewing, setViewing] = useState(true); // Ultimate Gift: the full-screen pages are showing
   const { me, loaded } = useSession();
   const want = new URLSearchParams(useSearch()).get("do"); // set when someone comes back from logging in: what they tapped before
@@ -66,18 +69,19 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
   }, [meta.data, giftRef]);
 
   useEffect(() => {
-    if (phase !== "opening" || !content) return;
+    if (!flat || phase !== "opening" || !content) return;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const t = window.setTimeout(() => setPhase("open"), reduce ? 0 : 2700);
     return () => window.clearTimeout(t);
-  }, [phase, content]);
+  }, [phase, content, flat]);
 
   const openIt = async () => {
+    if (content || phase === "opening") return;
     setErr(""); setPhase("opening");
     void spotifyApi().catch(() => undefined); // start loading Spotify's player inside the tap, so the song can start as soon as the gift opens
     try { setContent(await api<Opened>(`${base}/open`, { method: "POST" })); }
     catch (e) {
-      setPhase("closed"); setErr(e instanceof ApiError ? e.message : "Couldn't open the gift.");
+      setPhase("closed"); setResetKey((k) => k + 1); setErr(e instanceof ApiError ? e.message : "Couldn't open the gift.");
       if (e instanceof ApiError && e.status === 423) setLockedNow(true);
     }
   };
@@ -98,6 +102,7 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
     navigate(`/gift/${giftRef}`, { replace: true, inApp });
     if (want === "reply") { navigate(`/chat/${giftRef}`, { replace: true, inApp }); return; }
     pendingPanel.current = want === "guess" || want === "react" ? want : "";
+    if (!flat) { setPanel(pendingPanel.current); pendingPanel.current = ""; } // the 3D gift shows these buttons once its last item is out
     void openIt();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [want, loaded, me, meta.data, unlocked, lockedNow]);
@@ -161,6 +166,11 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
       {msg && <p role="status" className="mt-4 text-center text-sm text-blush-700">{msg}</p>}
     </>
   );
+  if (!flat && !(isUltimate && phase === "open"))
+    return (
+      <GiftStage design={design} content={content} ultimate={isUltimate} heading="A secret for you" actions={actions} error={err} inApp={inApp} resetKey={resetKey}
+        onStart={() => void openIt()} onOpened={() => setPhase("open")} onFail={() => setFlat(true)} />
+    );
   return (
     <>
       {!showLetter && (
