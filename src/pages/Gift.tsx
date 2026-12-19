@@ -1,14 +1,16 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import GiftStage from "../components/GiftStage";
 import { GiftArt, type DesignId } from "../components/gifts";
 import LetterWithSong from "../components/Letter";
 import { spotifyApi, type SongClip } from "../components/Song";
 import Unwrap from "../components/Unwrap";
-import UltimateViewer, { type ViewPage } from "../components/UltimateViewer";
+import UltimateFlat from "../components/UltimateFlat";
 import { BackIcon, ChatIcon, LockIcon, SmileIcon } from "../components/icons";
 import { Button, Card, HeartIcon, Sparkle, TextField } from "../components/ui";
 import { api, ApiError, useLoad, useSession } from "../lib/api";
+import { giftItems, serverSrc, ultimateItems } from "../lib/giftItems";
 import { navigate, openedInApp, useSearch } from "../lib/router";
+import type { ViewPage } from "../lib/ultimate";
 
 const reactions = ["❤️", "😊", "🥹", "😳", "🎉"];
 type Phase = "closed" | "opening" | "open";
@@ -45,10 +47,16 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
   const [lockedNow, setLockedNow] = useState(false);
   const [flat, setFlat] = useState(false); // the browser can't draw the 3D gift: use the flat version
   const [resetKey, setResetKey] = useState(0); // bumped when opening failed, so the 3D box closes again
-  const [viewing, setViewing] = useState(true); // Ultimate Gift: the full-screen pages are showing
   const { me, loaded } = useSession();
   const want = new URLSearchParams(useSearch()).get("do"); // set when someone comes back from logging in: what they tapped before
   const autoDone = useRef(false);
+  const isUltimate = content?.kind === "ultimate";
+  // What comes out of the 3D box (null until the gift has been opened and its content has arrived).
+  const items = useMemo(() => {
+    if (!content) return null;
+    const c = { title: content.title, message: content.message, hint: content.hint, category: content.category, song: content.song };
+    return content.kind === "ultimate" ? ultimateItems({ ...c, pages: content.pages ?? [], end: content.end }, serverSrc(giftRef)) : giftItems(c);
+  }, [content, giftRef]);
   const pendingPanel = useRef<"" | "guess" | "react">("");
 
   /** Messages, guesses and reactions need an account. Guests are sent to log in / register and then come back to what they tapped. */
@@ -133,7 +141,6 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
   const design = (content?.design ?? meta.data.design) as DesignId;
 
   const showLetter = phase === "open" && !!content;
-  const isUltimate = content?.kind === "ultimate";
   // Buttons (and the guess / reaction boxes they open) sit right under the letter (or the Ultimate Gift's title), so nobody has to scroll to find them.
   const actions = (
               <>
@@ -166,10 +173,10 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
       {msg && <p role="status" className="mt-4 text-center text-sm text-blush-700">{msg}</p>}
     </>
   );
-  if (!flat && !(isUltimate && phase === "open"))
+  if (!flat)
     return (
-      <GiftStage design={design} content={content} ultimate={isUltimate} heading="A secret for you" actions={actions} error={err} inApp={inApp} resetKey={resetKey}
-        onStart={() => void openIt()} onOpened={() => setPhase("open")} onFail={() => setFlat(true)} />
+      <GiftStage design={design} items={items} song={content?.song ?? null} heading="A secret for you" actions={actions} error={err} inApp={inApp} resetKey={resetKey}
+        onStart={() => void openIt()} onFail={() => setFlat(true)} />
     );
   return (
     <>
@@ -208,17 +215,7 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
       )}
 
       {content && isUltimate && showLetter && (
-        <div className={`relative mx-auto max-w-xl px-4 pb-10 text-center ${inApp ? "pt-16" : "pt-10"}`}>
-          <Hearts />
-          <GiftArt design={design} className="mx-auto h-28 w-28" />
-          <h1 className="mt-2 font-display text-3xl text-blush-700">{content.title || "Your Ultimate Gift"}</h1>
-          <p className="mt-1 text-sm text-ink/70">{content.pages?.length ?? 0} pages</p>
-          <Button className="mt-4" onClick={() => setViewing(true)}>{viewing ? "Opening…" : "Watch again"}</Button>
-          <div className="mt-6">{actions}</div>
-        </div>
-      )}
-      {content && isUltimate && showLetter && viewing && (
-        <UltimateViewer refId={giftRef} title={content.title} intro={content.message} pages={content.pages ?? []} coverTheme={content.cover?.theme} endTitle={content.end?.title} endText={content.end?.text} endTheme={content.end?.theme} song={content.song} onClose={() => setViewing(false)} closeLabel="Done" />
+        <UltimateFlat refId={giftRef} title={content.title} intro={content.message} pages={content.pages ?? []} end={content.end} actions={actions} />
       )}
     </>
   );

@@ -1,26 +1,11 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { checkFile, discardUpload, kindOf, MAX_RECORD_SECONDS, mb, recorderMime, shrinkImage, uploadMedia, LIMITS, type MediaKind } from "../lib/media";
-import { DEFAULT_END_TEXT, DEFAULT_END_TITLE, LAYOUTS, MAX_COVER_TEXT, MAX_COVER_TITLE, MAX_END_TEXT, MAX_END_TITLE, MAX_PAGES, MAX_PAGE_MEDIA, MAX_PAGE_TEXT, MAX_TOTAL_MEDIA, newPage, totalMedia, uid, type Cover, type DraftMedia, type DraftPage, type Ending, type LayoutId } from "../lib/ultimate";
+import { DEFAULT_END_TEXT, DEFAULT_END_TITLE, MAX_COVER_TEXT, MAX_COVER_TITLE, MAX_END_TEXT, MAX_END_TITLE, MAX_PAGES, MAX_PAGE_MEDIA, MAX_PAGE_TEXT, MAX_TOTAL_MEDIA, newPage, totalMedia, uid, type Cover, type DraftMedia, type DraftPage, type Ending } from "../lib/ultimate";
+import { delBlob, putBlob } from "../lib/draftMedia";
 import { ArrowDownIcon, ArrowUpIcon, CloseIcon, ImageIcon, MicIcon, MusicIcon, PlusIcon, StopIcon, TrashIcon, VideoIcon } from "./icons";
-import { THEMES } from "./UltimateViewer";
 
 const fieldCls = "mt-1 block w-full rounded-2xl border-2 border-blush-100 bg-white px-4 py-2 text-base text-ink placeholder:text-ink/40 focus-visible:border-blush-500 focus-visible:outline-none";
 
-/** The row of 12 color dots. */
-function ColorPicker({ name, label, value, onChange }: { name: string; label: string; value: number; onChange: (v: number) => void }) {
-  return (
-    <div className="mt-3 flex flex-wrap items-center gap-2" role="radiogroup" aria-label={label}>
-      <span className="text-xs text-ink/60">Color</span>
-      {THEMES.map((t, ti) => (
-        <label key={t.name} className="cursor-pointer has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-blush-700">
-          <input type="radio" className="sr-only" name={name} checked={value === ti} onChange={() => onChange(ti)} />
-          <span title={t.name} className={`block h-6 w-6 rounded-full border border-black/10 ${value === ti ? "ring-2 ring-blush-700 ring-offset-2" : ""}`} style={{ background: t.bg }} />
-          <span className="sr-only">{t.name}</span>
-        </label>
-      ))}
-    </div>
-  );
-}
 import { Button } from "./ui";
 
 type Accept = "image/*" | "video/mp4,video/webm,video/quicktime,video/*" | "audio/*";
@@ -84,13 +69,27 @@ export default function UltimateEditor({ pages, setPages, cover, setCover, end, 
       if (kind === "image") blob = await shrinkImage(file as File); else checkFile(file, kind);
     } catch (e) { setNote(e instanceof Error ? e.message : "Couldn't add that file."); return; }
     const key = uid();
-    const item: DraftMedia = { key, k: kind, mime: (blob.type || "").split(";")[0], size: blob.size, chunks: 0, url: URL.createObjectURL(blob), name, id: "", progress: 0, error: "" };
+    await putBlob(key, blob); // kept in this browser too, so a half-made gift survives leaving the site
+    const item: DraftMedia = { key, k: kind, mime: (blob.type || "").split(";")[0], size: blob.size, chunks: 0, url: URL.createObjectURL(blob), name, id: "", progress: 0, error: "", blob, up: Date.now() };
     setPages((ps) => ps.map((p) => (p.key === pageKey ? { ...p, media: [...p.media, item] } : p)));
-    try {
-      const up = await uploadMedia(blob, kind, (x) => patchMedia(pageKey, key, { progress: x }));
-      patchMedia(pageKey, key, { id: up.id, chunks: up.chunks, progress: 1 });
-    } catch (e) { patchMedia(pageKey, key, { error: e instanceof Error ? e.message : "Upload failed." }); }
   };
+
+  // Uploads start as soon as a file is on a page (and again for files that came back with a restored draft and have no server copy).
+  const uploading = useRef(new Set<string>());
+  useEffect(() => {
+    for (const p of pages) for (const m of p.media) {
+      if (m.id || m.error || !m.blob || uploading.current.has(m.key)) continue;
+      uploading.current.add(m.key);
+      const blob = m.blob, pageKey = p.key, key = m.key, kind = m.k;
+      void (async () => {
+        try {
+          const up = await uploadMedia(blob, kind, (x) => patchMedia(pageKey, key, { progress: x }));
+          patchMedia(pageKey, key, { id: up.id, chunks: up.chunks, progress: 1, up: Date.now() });
+        } catch (e) { patchMedia(pageKey, key, { error: e instanceof Error ? e.message : "Upload failed." }); }
+        finally { uploading.current.delete(key); }
+      })();
+    }
+  }, [pages]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pick = (pageKey: string, accept: Accept) => {
     target.current = pageKey;
@@ -101,7 +100,7 @@ export default function UltimateEditor({ pages, setPages, cover, setCover, end, 
     for (const f of list) await addFile(target.current, f, f.name || "File");
   };
 
-  const dropMedia = (m: DraftMedia) => { URL.revokeObjectURL(m.url); if (m.id) void discardUpload(m.id); };
+  const dropMedia = (m: DraftMedia) => { URL.revokeObjectURL(m.url); void delBlob(m.key); if (m.id) void discardUpload(m.id); };
   const removeMedia = (pageKey: string, m: DraftMedia) => { dropMedia(m); setPages((ps) => ps.map((p) => (p.key === pageKey ? { ...p, media: p.media.filter((x) => x.key !== m.key) } : p))); };
   const removePage = (p: DraftPage) => { p.media.forEach(dropMedia); setPages((ps) => ps.filter((x) => x.key !== p.key)); };
   const move = (i: number, d: -1 | 1) => setPages((ps) => { const j = i + d; if (j < 0 || j >= ps.length) return ps; const c = ps.slice(); [c[i], c[j]] = [c[j], c[i]]; return c; });
@@ -134,16 +133,15 @@ export default function UltimateEditor({ pages, setPages, cover, setCover, end, 
   return (
     <div className="space-y-4">
       <input ref={input} type="file" multiple className="sr-only" tabIndex={-1} aria-hidden="true" onChange={(e) => { void onFiles(e.target.files); }} />
-      <p className="text-sm text-ink/70">Each page fills the screen. Scrolling down opens the next one. Photos up to {mb(LIMITS.image)} MB (shrunk for you), voice notes up to {MAX_RECORD_SECONDS}s, videos up to {mb(LIMITS.video)} MB.</p>
+      <p className="text-sm text-ink/70">The gift box opens and everything comes out one by one: the cover note, then each page's photos, videos, voice notes and words, then the song and the last page. Photos up to {mb(LIMITS.image)} MB (shrunk for you), voice notes up to {MAX_RECORD_SECONDS}s, videos up to {mb(LIMITS.video)} MB.</p>
       {(error || note) && <p role="alert" className="rounded-2xl bg-red-50 px-3 py-2 text-sm font-medium text-red-700">{note || error}</p>}
 
       <section className="rounded-3xl border-2 border-blush-200 bg-blush-50/60 p-3" aria-label="First page">
-        <h3 className="font-display text-lg text-blush-700">First page <span className="text-sm font-normal text-ink/60">(the cover)</span></h3>
+        <h3 className="font-display text-lg text-blush-700">First page <span className="text-sm font-normal text-ink/60">(the cover note)</span></h3>
         <label className="mt-2 block text-sm font-semibold" htmlFor="cover-title">Title</label>
         <input id="cover-title" value={cover.title} onChange={(e) => setCover({ ...cover, title: e.target.value })} maxLength={MAX_COVER_TITLE} autoComplete="off" placeholder="e.g. Happy birthday, Maria" className={fieldCls} />
         <label className="mt-2 block text-sm font-semibold" htmlFor="cover-text">Words <span className="font-normal text-ink/60">(optional)</span></label>
         <textarea id="cover-text" value={cover.text} onChange={(e) => setCover({ ...cover, text: e.target.value })} maxLength={MAX_COVER_TEXT} rows={2} placeholder="A short hello under the title" className={`${fieldCls} resize-none`} />
-        <ColorPicker name="theme-cover" label="First page color" value={cover.theme} onChange={(v) => setCover({ ...cover, theme: v })} />
       </section>
 
       {pages.map((p, i) => {
@@ -174,21 +172,6 @@ export default function UltimateEditor({ pages, setPages, cover, setCover, end, 
               <Button variant="ghost" className="min-h-10 px-3 py-1.5 text-xs" onClick={() => pick(p.key, "audio/*")}>Upload voice file</Button>
             </div>
 
-            {p.media.some((m) => m.k !== "audio") && (
-              <div className="mt-3">
-                <p className="text-xs text-ink/60">Photo style</p>
-                <div role="radiogroup" aria-label={`Page ${i + 1} photo style`} className="mt-1 flex gap-2 overflow-x-auto pb-1">
-                  {LAYOUTS.map((l) => (
-                    <label key={l.id} className={`press shrink-0 cursor-pointer rounded-2xl border-2 px-3 py-1.5 text-center has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-blush-700 ${p.layout === l.id ? "border-blush-500 bg-blush-100" : "border-blush-100 bg-white"}`}>
-                      <input type="radio" className="sr-only" name={`layout-${p.key}`} checked={p.layout === l.id} onChange={() => patchPage(p.key, { layout: l.id as LayoutId, ...(l.theme !== undefined ? { theme: l.theme } : {}) })} />
-                      <span className="block text-sm font-semibold text-blush-700">{l.name}</span>
-                      <span className="block text-[11px] text-ink/60">{l.hint}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
-            )}
-            <ColorPicker name={`theme-${p.key}`} label={`Page ${i + 1} color`} value={p.theme} onChange={(v) => patchPage(p.key, { theme: v })} />
           </section>
         );
       })}
@@ -201,7 +184,6 @@ export default function UltimateEditor({ pages, setPages, cover, setCover, end, 
         <input id="end-title" value={end.title} onChange={(e) => setEnd({ ...end, title: e.target.value })} maxLength={MAX_END_TITLE} autoComplete="off" placeholder={DEFAULT_END_TITLE} className={fieldCls} />
         <label className="mt-2 block text-sm font-semibold" htmlFor="end-text">Words</label>
         <textarea id="end-text" value={end.text} onChange={(e) => setEnd({ ...end, text: e.target.value })} maxLength={MAX_END_TEXT} rows={2} placeholder={DEFAULT_END_TEXT} className={`${fieldCls} resize-none`} />
-        <ColorPicker name="theme-end" label="Last page color" value={end.theme} onChange={(v) => setEnd({ ...end, theme: v })} />
       </section>
     </div>
   );

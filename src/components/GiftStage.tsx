@@ -15,31 +15,21 @@ const palettes: Record<DesignId, GiftPalette> = {
   "rose-letter": { paper: "#e98aa3", inner: 0xd2688a, tape: "#f9d6df", tapeEdge: "#b83a64", bow: 0xc2406c, bowTail: 0xf9d6df },
 };
 
-export type StageContent = { title: string; message: string; hint: string; category: string; song: SongClip | null };
-
-/** A cover picture for the record label: Spotify gives one, YouTube's thumbnail is built from the video id. */
-const coverOf = (s: SongClip) => s.cover || (s.src === "youtube" ? `https://i.ytimg.com/vi/${s.id}/mqdefault.jpg` : "");
-
-/** What comes out of the box for an ordinary gift: the letter (split over pages if it is long), then the song's record player. */
-export function itemsOf(c: StageContent): SceneItem[] {
-  const out: SceneItem[] = [{ type: "letter", kicker: (c.category || "").toUpperCase(), title: c.title.trim(), text: c.message, hint: c.hint.trim() }];
-  if (c.song) out.push({ type: "song", cover: coverOf(c.song), title: c.song.title });
-  return out;
-}
-
-/** The received gift, in 3D: tap the box three times (two tapes, then the lid), the letter and the song come out one by one.
+/** The received gift (and the sender's preview), in 3D: tap the box three times (two tapes, then the lid) and what is inside comes out one by one.
+ *  `items` is null until the gift's content has arrived from the server; the box waits with its lid open.
  *  Draws the buttons under the scene and, once the last item is out, the `actions` (reply, guess, react).
- *  Calls `onFail` if the browser can't do WebGL, so the page can fall back to the flat version. */
-export default function GiftStage({ design, content, ultimate, onStart, onOpened, onFail, heading, actions, error, inApp, resetKey }: {
-  design: DesignId; content: StageContent | null; ultimate: boolean; onStart: () => void; onOpened: () => void; onFail: () => void;
-  heading: string; actions: ReactNode; error: string; inApp: boolean; resetKey: number;
+ *  Calls `onFail` if the browser can't do WebGL, so the page can fall back to a flat version. */
+export default function GiftStage({ design, items, song: songClip, onStart, onFail, heading, actions, error, inApp, resetKey, onClose, closeLabel = "Close" }: {
+  design: DesignId; items: SceneItem[] | null; song: SongClip | null; onStart: () => void; onFail: () => void;
+  heading: string; actions?: ReactNode; error?: string; inApp?: boolean; resetKey?: number; onClose?: () => void; closeLabel?: string;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const scene = useRef<GiftScene | null>(null);
   const control = useRef<SongControl | null>(null);
-  const cb = useRef({ onStart, onOpened, onFail });
-  cb.current = { onStart, onOpened, onFail };
+  const cb = useRef({ onStart, onFail });
+  cb.current = { onStart, onFail };
+  const [video, setVideo] = useState<{ url: string; err: boolean } | null>(null);
   const [ui, setUi] = useState<SceneUI | null>(null);
   const [song, setSong] = useState<SongState>({ playing: false, ready: false, blocked: false, preview: false, waiting: false });
   const [sceneUp, setSceneUp] = useState(false);
@@ -54,9 +44,13 @@ export default function GiftStage({ design, content, ultimate, onStart, onOpened
           palette: palettes[design] ?? palettes["pink-box"], fontFamily: FONT,
           onUI: (s) => setUi(s),
           onStart: () => cb.current.onStart(),
-          onOpened: () => cb.current.onOpened(),
           onSongTap: () => control.current?.tap(),
           onSongStop: () => control.current?.stop(),
+          onVideoTap: (load) => {
+            control.current?.stop();
+            setVideo({ url: "", err: false });
+            load().then((url) => setVideo({ url, err: false })).catch(() => setVideo({ url: "", err: true }));
+          },
         });
         scene.current = made; setSceneUp(true);
       } catch { cb.current.onFail(); }
@@ -64,11 +58,11 @@ export default function GiftStage({ design, content, ultimate, onStart, onOpened
     return () => { off = true; made?.dispose(); scene.current = null; setSceneUp(false); };
   }, [design]);
 
-  // The gift's content arrives from the server (after the first tap): put it in the box.
+  // The gift's content arrives from the server (after the first tap), or is there from the start (the preview): put it in the box.
   useEffect(() => {
-    if (!sceneUp || !content) return;
-    void scene.current?.setItems(ultimate ? [] : itemsOf(content));
-  }, [sceneUp, content, ultimate]);
+    if (!sceneUp || !items) return;
+    void scene.current?.setItems(items);
+  }, [sceneUp, items]);
 
   // The record player on screen follows the real player.
   useEffect(() => { scene.current?.setSongPlaying(song.playing); }, [song.playing, sceneUp]);
@@ -89,7 +83,10 @@ export default function GiftStage({ design, content, ultimate, onStart, onOpened
     <div ref={wrap} className="fixed inset-0 z-20 overflow-hidden">
       <canvas ref={canvas} tabIndex={0} aria-label="A gift box. Tap it three times to open it."
         className="gift-canvas block h-full w-full touch-manipulation select-none outline-none" />
-      {content?.song && !ultimate && <SongHost key={`${content.song.id}-${content.song.start}-${content.song.end}`} song={content.song} control={control} onState={onSongState} />}
+      {songClip && <SongHost key={`${songClip.id}-${songClip.start}-${songClip.end}`} song={songClip} control={control} onState={onSongState} />}
+      {onClose && (
+        <button type="button" onClick={onClose} className="press absolute left-3 top-[max(0.75rem,env(safe-area-inset-top))] z-10 rounded-full bg-white/85 px-4 py-2 text-sm text-blush-700 shadow-md backdrop-blur">{closeLabel}</button>
+      )}
 
       <div className={`pointer-events-none absolute inset-x-0 top-0 px-4 text-center ${inApp ? "pt-16" : "pt-8"} transition-opacity duration-300 ${step === 0 ? "opacity-100" : "opacity-0"}`}>
         <h1 className="font-display text-3xl text-blush-700">{heading}</h1>
@@ -97,7 +94,7 @@ export default function GiftStage({ design, content, ultimate, onStart, onOpened
 
       <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-2.5 px-4 pb-[max(1.1rem,env(safe-area-inset-bottom))]">
         {error && <p role="alert" className="pointer-events-auto rounded-2xl bg-white/90 px-4 py-2 text-center text-sm font-medium text-red-700">{error}</p>}
-        {ui?.last && !ui.readMode && <div className="a-pop pointer-events-auto max-h-[45dvh] w-full max-w-sm overflow-y-auto">{actions}</div>}
+        {actions && ui?.last && !ui.readMode && <div className="a-pop pointer-events-auto max-h-[45dvh] w-full max-w-sm overflow-y-auto">{actions}</div>}
         {ui && (
           <p key={ui.hint} aria-live="polite" className="a-fade m-0 rounded-full border-[1.5px] border-blush-300 bg-white/80 px-5 py-2.5 text-center text-base text-ink backdrop-blur">{ui.hint}</p>
         )}
@@ -106,6 +103,7 @@ export default function GiftStage({ design, content, ultimate, onStart, onOpened
             {[0, 1, 2].map((i) => <i key={i} className={`h-2.5 w-2.5 rounded-full transition-all duration-300 ${i < step ? "scale-125 bg-blush-500" : "bg-blush-300"}`} />)}
           </div>
         )}
+        {mid && ui.count > 2 && !ui.readMode && <p aria-hidden="true" className="m-0 text-sm text-blush-700/80">{ui.idx + 1} / {ui.count}</p>}
         <div className="flex gap-2.5">
           {mid && ui?.showReplay && (
             <button type="button" onClick={() => { control.current?.stop(); scene.current?.reset(); }}
@@ -117,6 +115,14 @@ export default function GiftStage({ design, content, ultimate, onStart, onOpened
           )}
         </div>
       </div>
+      {video && (
+        <div role="dialog" aria-modal="true" aria-label="Video" className="absolute inset-0 z-30 grid place-items-center bg-black/80 p-4">
+          {video.url
+            ? <video src={video.url} controls autoPlay playsInline className="max-h-full max-w-full rounded-2xl bg-black" />
+            : <p className="rounded-2xl bg-white/90 px-4 py-2 text-sm text-ink">{video.err ? "Couldn't load the video." : "Loading the video…"}</p>}
+          <button type="button" onClick={() => setVideo(null)} className="press absolute right-3 top-[max(0.75rem,env(safe-area-inset-top))] rounded-full bg-white px-4 py-2 text-sm text-blush-700">Close</button>
+        </div>
+      )}
     </div>
   );
 }

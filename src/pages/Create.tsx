@@ -56,7 +56,7 @@ export default function Create() {
       <p className="mt-1 text-sm text-ink/70">What would you like to make?</p>
       <div className="mt-4 space-y-3">
         <Choice to="/send?m=gift" icon={<GiftIcon className="h-7 w-7" />} title="Confession / Gift" text="Send a secret card or gift, with an optional song." badge={loadDraft() ? "Draft in progress" : undefined} />
-        <Choice to="/send?m=ultimate" icon={<GiftIcon className="h-7 w-7" />} title="Ultimate Gift" text="Pages of photos, video and voice notes, read like Spotify Wrapped. 2 or more pages." badge="New" />
+        <Choice to="/send?m=ultimate" icon={<GiftIcon className="h-7 w-7" />} title="Ultimate Gift" text="Photos, videos and voice notes that come out of the gift box one by one. 2 or more pages." badge={loadDraft("ultimate") ? "Draft in progress" : "New"} />
         <Choice to="/send?m=post" icon={<PencilIcon className="h-7 w-7" />} title="Post" text="Share a Text, a Note or a Story." />
       </div>
     </div>

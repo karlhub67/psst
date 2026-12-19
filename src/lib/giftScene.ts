@@ -11,11 +11,15 @@ export type GiftPalette = {
   bowTail: number;    // bow ribbon and tails
 };
 
+/** A file's address: a link, or a function that fetches it when it is needed (files of a sent gift are downloaded on demand). */
+export type Src = string | (() => Promise<string>);
+
 /** What comes out of the box, in order. */
 export type SceneItem =
   | { type: "letter"; kicker?: string; title?: string; text?: string; lines?: string[]; hint?: string }
-  | { type: "photo"; src?: string; caption?: string }
-  | { type: "voice"; src?: string; title?: string }
+  | { type: "photo"; src?: Src; caption?: string }
+  | { type: "video"; src: Src; caption?: string }
+  | { type: "voice"; src?: Src; title?: string }
   | { type: "song"; cover?: string; title?: string };
 
 export type SceneUI = {
@@ -40,6 +44,7 @@ export type SceneOpts = {
   onOpened?: () => void;              // only for an empty item list (Ultimate Gift): the box is open, carry on
   onSongTap: () => void;              // the person tapped the record player: start / stop the real song
   onSongStop: () => void;             // the scene needs the song stopped (item dropped, replay)
+  onVideoTap?: (load: () => Promise<string>) => void; // the person tapped a video: the page plays it
 };
 
 export type GiftScene = {
@@ -243,37 +248,55 @@ export function createGiftScene(stage: HTMLElement, canvas: HTMLCanvasElement, o
     var t = new T.CanvasTexture(c); t.anisotropy = maxAniso; return t;
   }
 
-  // a polaroid: placeholder picture until the real photo has loaded
-  function photoTex(cfg) {
-    var W = 560, H = 700, c = mkCanvas(W, H), g = c.getContext("2d"), t = new T.CanvasTexture(c); t.anisotropy = maxAniso;
+  // a polaroid (photo or video poster): a soft placeholder until the real picture has loaded
+  function resolveSrc(src) { return Promise.resolve(typeof src === "function" ? src() : src); }
+  function drawCover(g, el, w, h) { var s = Math.max(480 / w, 480 / h), dw = w * s, dh = h * s; g.drawImage(el, 40 + (480 - dw) / 2, 40 + (480 - dh) / 2, dw, dh); }
+  function photoTex(cfg, isVideo) {
+    var W = 560, H = 700, c = mkCanvas(W, H), g = c.getContext("2d"), t = new T.CanvasTexture(c), started = false;
+    t.anisotropy = maxAniso;
+    function badge() { // a play button on top of a video
+      g.save(); g.fillStyle = "rgba(255,255,255,.9)"; g.beginPath(); g.arc(280, 280, 62, 0, Math.PI * 2); g.fill();
+      g.fillStyle = "#d94f8d"; g.beginPath(); g.moveTo(262, 248); g.lineTo(312, 280); g.lineTo(262, 312); g.closePath(); g.fill(); g.restore();
+    }
     function frame(drawPic) {
       g.fillStyle = "#fffdf8"; g.fillRect(0, 0, W, H);
       g.strokeStyle = "#f0a9c6"; g.lineWidth = 3; g.strokeRect(6, 6, W - 12, H - 12);
       g.save(); g.beginPath(); g.rect(40, 40, 480, 480); g.clip(); drawPic(); g.restore();
       g.strokeStyle = "rgba(90,42,73,.15)"; g.lineWidth = 2; g.strokeRect(40, 40, 480, 480);
+      if (isVideo) badge();
       g.textAlign = "center"; g.fillStyle = "#5a2a49"; g.font = "38px " + FAM;
       ink(g, cfg.caption || "", W / 2, 600, 460, 1); drawHeart(g, W / 2, 656, 13, "#d94f8d");
       t.needsUpdate = true;
     }
     frame(function () {
-      var gr = g.createLinearGradient(0, 40, 0, 520); gr.addColorStop(0, "#f9c5d9"); gr.addColorStop(1, "#d9c6f0");
+      var gr = g.createLinearGradient(0, 40, 0, 520);
+      if (isVideo) { gr.addColorStop(0, "#4a3a56"); gr.addColorStop(1, "#2b2033"); } else { gr.addColorStop(0, "#f9c5d9"); gr.addColorStop(1, "#d9c6f0"); }
       g.fillStyle = gr; g.fillRect(40, 40, 480, 480);
-      g.fillStyle = "rgba(255,240,170,.95)"; g.beginPath(); g.arc(390, 170, 50, 0, Math.PI * 2); g.fill();
-      g.fillStyle = "#e9a9c6"; g.beginPath(); g.moveTo(40, 520); g.lineTo(190, 300); g.lineTo(320, 470); g.lineTo(400, 380); g.lineTo(520, 520); g.fill();
-      g.fillStyle = "#c9a8ea"; g.beginPath(); g.moveTo(40, 520); g.lineTo(130, 420); g.lineTo(250, 520); g.fill();
-      drawHeart(g, 280, 280, 22, "rgba(255,255,255,.85)");
+      if (!cfg.src) { // the demo picture
+        g.fillStyle = "rgba(255,240,170,.95)"; g.beginPath(); g.arc(390, 170, 50, 0, Math.PI * 2); g.fill();
+        g.fillStyle = "#e9a9c6"; g.beginPath(); g.moveTo(40, 520); g.lineTo(190, 300); g.lineTo(320, 470); g.lineTo(400, 380); g.lineTo(520, 520); g.fill();
+        g.fillStyle = "#c9a8ea"; g.beginPath(); g.moveTo(40, 520); g.lineTo(130, 420); g.lineTo(250, 520); g.fill();
+      }
+      if (!isVideo) drawHeart(g, 280, 280, 22, "rgba(255,255,255,.85)");
     });
-    if (cfg.src) {
-      var im = new Image(); im.crossOrigin = "anonymous"; im.referrerPolicy = "no-referrer";
-      im.onload = function () {
+    function begin() { // fetch and draw the real picture (once)
+      if (started || !cfg.src) return; started = true;
+      resolveSrc(cfg.src).then(function (url) {
         if (disposed) return;
-        frame(function () {
-          var s = Math.max(480 / im.width, 480 / im.height), w = im.width * s, h = im.height * s;
-          g.drawImage(im, 40 + (480 - w) / 2, 40 + (480 - h) / 2, w, h);
-        });
-      };
-      im.src = cfg.src;
+        if (isVideo) {
+          var v = document.createElement("video"); v.muted = true; v.playsInline = true; v.preload = "auto"; v.crossOrigin = "anonymous";
+          v.onloadeddata = function () { try { v.currentTime = Math.min(0.1, (v.duration || 1) / 2); } catch (e) { /* keep the placeholder */ } };
+          v.onseeked = function () { if (disposed) return; frame(function () { drawCover(g, v, v.videoWidth || 480, v.videoHeight || 480); }); v.removeAttribute("src"); v.load(); };
+          v.src = url;
+        } else {
+          var im = new Image(); im.crossOrigin = "anonymous"; im.referrerPolicy = "no-referrer";
+          im.onload = function () { if (!disposed) frame(function () { drawCover(g, im, im.width, im.height); }); };
+          im.src = url;
+        }
+      }).catch(function () { /* the placeholder stays */ });
     }
+    if (typeof cfg.src === "string" && !isVideo) begin();
+    t.userData = { begin: begin };
     return t;
   }
 
@@ -500,7 +523,7 @@ export function createGiftScene(stage: HTMLElement, canvas: HTMLCanvasElement, o
   var GROUND_X = 1.8, GROUND_Z = 0.5;
   function mkItem(cfg, g, o) {
     g.rotation.order = "YXZ"; g.visible = false; scene.add(g);
-    var it = { cfg: cfg, type: cfg.type, group: g, state: "hidden", playing: false, readable: false, tap: function () {}, stop: function () {}, update: function () {}, reset: function () {} };
+    var it = { cfg: cfg, type: cfg.type, group: g, state: "hidden", playing: false, readable: false, tap: function () {}, stop: function () {}, update: function () {}, reset: function () {}, prepare: function () {} };
     for (var k in o) it[k] = o[k];
     return it;
   }
@@ -515,14 +538,16 @@ export function createGiftScene(stage: HTMLElement, canvas: HTMLCanvasElement, o
   }
   function triangle(r) { var s = new T.Shape(); s.moveTo(r, 0); s.lineTo(-r * .6, r * .85); s.lineTo(-r * .6, -r * .85); s.lineTo(r, 0); return new T.ShapeGeometry(s); }
 
-  // letters and photos: a flat card
+  // letters, photos and videos: a flat card
   function cardItem(cfg, hint) {
-    var isPhoto = cfg.type === "photo", h = isPhoto ? LW * 700 / 560 : LW * 741 / 560, tex = isPhoto ? photoTex(cfg) : letterTex(cfg);
+    var isPhoto = cfg.type === "photo", isVideo = cfg.type === "video", pic = isPhoto || isVideo;
+    var h = pic ? LW * 700 / 560 : LW * 741 / 560, tex = pic ? photoTex(cfg, isVideo) : letterTex(cfg);
     var g = new T.Group();
     g.add(new T.Mesh(new T.PlaneGeometry(LW, h), new T.MeshStandardMaterial({ map: tex, roughness: .95, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: .32 })));
     g.add(new T.Mesh(new T.PlaneGeometry(LW, h), new T.MeshStandardMaterial({ color: 0xfcf3e3, roughness: 1, side: T.BackSide })));
-    var it = mkItem(cfg, g, { w: LW, h: h, readable: true, hint: hint, hintOn: hint, sy: HB - 0.25, r0x: -Math.PI / 2, s0: .97, fl: { y: 3.55, z: .9, rx: -.4, s: 1.9 }, gr: { x: -Math.PI / 2, gy: .02, s: .55 } });
-    it.tap = function () { setRead(true); };
+    var it = mkItem(cfg, g, { w: LW, h: h, readable: !isVideo, hint: hint, hintOn: hint, sy: HB - 0.25, r0x: -Math.PI / 2, s0: .97, fl: { y: 3.55, z: .9, rx: -.4, s: 1.9 }, gr: { x: -Math.PI / 2, gy: .02, s: .55 } });
+    if (tex.userData && tex.userData.begin) it.prepare = tex.userData.begin;
+    it.tap = isVideo ? function () { if (opts.onVideoTap) opts.onVideoTap(function () { return resolveSrc(cfg.src); }); } : function () { setRead(true); };
     return it;
   }
 
@@ -557,18 +582,25 @@ export function createGiftScene(stage: HTMLElement, canvas: HTMLCanvasElement, o
       var ring = new T.Mesh(new T.RingGeometry(.5, .54, 48), rm); ring.position.z = .3; ring.raycast = function () {}; g.add(ring); rings.push(ring);
     }
     shadows(g);
-    var audio = null, sim = 0, spin = 0, t = 0;
+    var audio = null, sim = 0, spin = 0, t = 0, url = typeof cfg.src === "string" ? cfg.src : "", fetching = false, wantPlay = false;
     var it = mkItem(cfg, g, { w: 1.5, h: .98, hint: "Tap the recorder to hear it", hintOn: "Playing… tap again to stop", sy: HB - .05, r0x: 0, s0: .45, fl: { y: 3.4, z: .9, rx: -.12, s: 1.55 }, gr: { x: 0, gy: .26, s: .5 } });
     function setPlaying(on) { it.playing = on; tri.visible = !on; bars.visible = on; }
-    it.stop = function () { clearTimeout(sim); if (audio) { try { audio.pause(); audio.currentTime = 0; } catch (e) {} } setPlaying(false); };
+    it.prepare = function () { // fetch the recording ahead of the tap, so the tap itself can start the sound
+      if (url || fetching || typeof cfg.src !== "function") return; fetching = true;
+      resolveSrc(cfg.src).then(function (u) { url = u; fetching = false; if (wantPlay && !disposed) { wantPlay = false; play(); } }).catch(function () { fetching = false; if (wantPlay) { wantPlay = false; it.stop(); if (items[idx] === it) updateUI(); } });
+    };
+    function play() {
+      if (!audio) { audio = new Audio(url); audio.onended = function () { it.stop(); if (items[idx] === it && revealed) updateUI(); }; }
+      audio.currentTime = 0;
+      var pr = audio.play();
+      if (pr && pr.catch) pr.catch(function () { it.stop(); if (items[idx] === it) updateUI(); });
+    }
+    it.stop = function () { wantPlay = false; clearTimeout(sim); if (audio) { try { audio.pause(); audio.currentTime = 0; } catch (e) {} } setPlaying(false); };
     it.tap = function () {
       if (it.playing) { it.stop(); return; }
       setPlaying(true);
-      if (cfg.src) { // started inside the tap, so the browser lets it play
-        if (!audio) { audio = new Audio(cfg.src); audio.onended = function () { it.stop(); if (items[idx] === it && revealed) updateUI(); }; }
-        audio.currentTime = 0;
-        var pr = audio.play();
-        if (pr && pr.catch) pr.catch(function () { it.stop(); if (items[idx] === it) updateUI(); });
+      if (cfg.src) {
+        if (url) play(); else { wantPlay = true; it.prepare(); } // still downloading: it starts when it arrives
       } else sim = setTimeout(function () { it.stop(); if (items[idx] === it && revealed) updateUI(); }, 5000);
     };
     it.reset = function () { it.stop(); spin = 0; reels.forEach(function (r) { r.rotation.z = 0; }); };
@@ -655,6 +687,7 @@ export function createGiftScene(stage: HTMLElement, canvas: HTMLCanvasElement, o
     var letters = 0;
     list.forEach(function (cfg) {
       if (cfg.type === "photo") items.push(cardItem(cfg, "A photo for you. Tap it to look closer"));
+      else if (cfg.type === "video") items.push(cardItem(cfg, "A video for you. Tap it to watch"));
       else if (cfg.type === "voice") items.push(voiceItem(cfg));
       else if (cfg.type === "song") items.push(songItem(cfg));
       else {
@@ -680,6 +713,7 @@ export function createGiftScene(stage: HTMLElement, canvas: HTMLCanvasElement, o
     var it = items[i];
     if (!it) return;
     idx = i; rb = 0; readMode = false; revealed = false; busy = true; waiting = false; it.state = "rising";
+    it.prepare(); if (items[i + 1]) items[i + 1].prepare(); // start fetching this one and the next one
     it.group.position.set(0, it.sy, 0); it.group.rotation.set(it.r0x, YAW, 0); it.group.scale.setScalar(it.s0);
     if (!delay) emit(0, HB + .25, .1, 30, 1.2, 2.6);
     updateUI();
@@ -698,7 +732,8 @@ export function createGiftScene(stage: HTMLElement, canvas: HTMLCanvasElement, o
   function dropCurrent(then) {
     var it = items[idx], k = groundCount++, side = k % 2 ? 1 : -1, layer = Math.floor(k / 2);
     busy = true; revealed = false; readMode = false; it.stop(); it.state = "dropping"; updateUI();
-    var gx = side * GROUND_X - side * layer * .1, gz = GROUND_Z + layer * .15, gy = it.gr.gy + layer * .05, yaw = -side * .35 + (layer % 2 ? .15 : -.1);
+    var lay = Math.min(layer, 8); // a long gift makes a pile that stops growing
+    var gx = side * GROUND_X - side * lay * .1, gz = GROUND_Z + lay * .15, gy = it.gr.gy + lay * .05, yaw = -side * .35 + (layer % 2 ? .15 : -.1);
     var p0 = it.group.position.clone(), q0 = it.group.quaternion.clone(), s0 = it.group.scale.x;
     var qg = new T.Quaternion().setFromEuler(new T.Euler(it.gr.x, yaw, 0, "YXZ"));
     anim(.85, function (p) {

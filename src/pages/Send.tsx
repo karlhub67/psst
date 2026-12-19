@@ -1,17 +1,19 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { GiftArt, designs, designKind, designName, type DesignId } from "../components/gifts";
 import QrArt from "../components/QrArt";
 import UltimateEditor from "../components/UltimateEditor";
-import UltimateViewer from "../components/UltimateViewer";
+import GiftStage from "../components/GiftStage";
 import LetterWithSong from "../components/Letter";
 import { GiftIcon, GlobeIcon, LinkIcon, LockIcon, UserTagIcon } from "../components/icons";
 import SongSection, { clipOf, emptySong, type SongFields } from "../components/SongSection";
 import { Button, ButtonLink, Card, SelectField, TextArea, TextField, Toggle } from "../components/ui";
 import { categories } from "../lib/sample";
 import { api } from "../lib/api";
-import { clearDraft, loadDraft, saveDraft } from "../lib/draft";
+import { clearDraft, loadDraft, saveDraft, type DraftKind } from "../lib/draft";
+import { localSrc, ultimateItems } from "../lib/giftItems";
+import { discardUpload } from "../lib/media";
 import { songError, tokenize, validSocialUrl } from "../lib/validate";
-import { isUploading, newPage, pagesError, toPayload, toViewPages, type DraftPage } from "../lib/ultimate";
+import { isUploading, newPage, pagesError, restorePages, toPayload, toSavedPages, toViewPages, type DraftPage, type UltimateExtra } from "../lib/ultimate";
 
 type Delivery = "link" | "user" | "search";
 type Form = {
@@ -69,8 +71,9 @@ const useWide = () => useSyncExternalStore((cb) => { const m = window.matchMedia
 
 export default function Send({ ultimate = false }: { ultimate?: boolean }) {
   // A half-written gift comes back where you left it (kept on this device; the password answer is never saved).
-  // An Ultimate Gift has uploaded files that live on the server for a day, so it has no draft.
-  const [saved] = useState(() => (ultimate ? null : loadDraft<Partial<Form>>()));
+  // An Ultimate Gift has its own draft too: its words and settings are kept here, and its photos, videos and voice notes in this browser's storage (see draftMedia.ts).
+  const kind: DraftKind = ultimate ? "ultimate" : "gift";
+  const [saved] = useState(() => loadDraft<Partial<Form>, UltimateExtra>(kind));
   const [restored, setRestored] = useState(!!saved);
   const [step, setStep] = useState(() => (saved && saved.step >= 0 && saved.step <= 4 ? saved.step : 0));
   const [f, setF] = useState<Form>(() => ({ ...empty, ...(saved?.f ?? {}), pwAnswer: "", agree: false, delivery: (["link", "user", "search"] as Delivery[]).includes(saved?.f?.delivery as Delivery) ? (saved?.f?.delivery as Delivery) : "link" }));
@@ -78,23 +81,43 @@ export default function Send({ ultimate = false }: { ultimate?: boolean }) {
   const [done, setDone] = useState<null | { recipientPath: string | null; senderPath: string }>(null);
   const [pages, setPages] = useState<DraftPage[]>(() => [newPage(0), newPage(1)]);
   const [preview, setPreview] = useState(false);
-  const [coverTheme, setCoverTheme] = useState(0);                                  // Ultimate Gift: the first page's color (its title and words are the gift's title and message)
-  const [end, setEnd] = useState({ title: "", text: "", theme: 3 });                  // Ultimate Gift: the last page
+  const [coverTheme, setCoverTheme] = useState(() => (typeof saved?.x?.coverTheme === "number" ? saved.x.coverTheme : 0)); // Ultimate Gift: the first page's title and words are the gift's title and message
+  const [end, setEnd] = useState(() => ({ title: String(saved?.x?.end?.title ?? "").slice(0, 60), text: String(saved?.x?.end?.text ?? "").slice(0, 200), theme: typeof saved?.x?.end?.theme === "number" ? saved.x.end.theme : 3 })); // Ultimate Gift: the last page
+  const [loaded, setLoaded] = useState(!(ultimate && saved?.x)); // false while a saved Ultimate Gift's files are coming back from this browser's storage
+  const [lost, setLost] = useState(0);
+  useEffect(() => {
+    if (!ultimate || !saved?.x) return;
+    let off = false;
+    void restorePages(saved.x.pages).then((r) => { if (off) return; setPages(r.pages); setLost(r.lost); setLoaded(true); });
+    return () => { off = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [busy, setBusy] = useState(false);
   const [sendErr, setSendErr] = useState("");
   const [usePw, setUsePw] = useState(() => !!saved?.usePw);
   const pwOn = f.delivery === "search" || usePw;
   useEffect(() => {
-    if (done || ultimate) return;
+    if (done || !loaded) return;
     const { pwAnswer: _a, agree: _g, ...keep } = f;
     const blank = !Object.entries(keep).some(([k, v]) => typeof v === "string" && v.trim() && v !== (empty as Record<string, unknown>)[k]);
-    if (blank && step === 0) clearDraft(); else saveDraft(keep, step, usePw);
-  }, [f, step, usePw, done, ultimate]);
-  const startOver = () => { if (!ultimate) clearDraft(); setPages([newPage(0), newPage(1)]); setF(empty); setUsePw(false); setStep(0); setErrs({}); setRestored(false); };
+    const pagesBlank = !ultimate || pages.every((p) => !p.text.trim() && p.media.length === 0);
+    if (blank && pagesBlank && step === 0) clearDraft(kind);
+    else saveDraft(keep, step, usePw, kind, ultimate ? ({ pages: toSavedPages(pages), coverTheme, end } satisfies UltimateExtra) : undefined);
+  }, [f, step, usePw, done, ultimate, kind, loaded, pages, coverTheme, end]);
+  const startOver = () => {
+    if (ultimate) pages.forEach((p) => p.media.forEach((m) => { URL.revokeObjectURL(m.url); if (m.id) void discardUpload(m.id); }));
+    clearDraft(kind); setPages([newPage(0), newPage(1)]); setCoverTheme(0); setEnd({ title: "", text: "", theme: 3 }); setLost(0); setF(empty); setUsePw(false); setStep(0); setErrs({}); setRestored(false);
+  };
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((p) => ({ ...p, [k]: v }));
   const wide = useWide();
   const clip = clipOf(f);
   const letter = ultimate ? null : <LetterWithSong preview data={{ title: f.title, message: f.message, hint: f.hint, category: f.category }} song={clip} />;
+
+  // What the preview's gift box holds: fixed when the preview opens (the editor is behind it, so nothing changes meanwhile).
+  const previewItems = useMemo(
+    () => (preview ? ultimateItems({ title: f.title, message: f.message, hint: f.hint, category: f.category, song: clip, pages: toViewPages(pages), end }, localSrc) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [preview]);
 
   const next = async () => {
     const e = validate(step, f, pwOn, ultimate, pages);
@@ -106,7 +129,7 @@ export default function Send({ ultimate = false }: { ultimate?: boolean }) {
       const { pwType, pwHint, pwAnswer, songUrl: _u, songStart: _s, songEnd: _e, songTitle: _t, songCover: _c, ...rest } = f;
       const song = clip ?? undefined;
       setDone(await api("/api/gifts", { method: "POST", body: { ...rest, ...(ultimate ? { kind: "ultimate", pages: toPayload(pages), cover: { theme: coverTheme }, end: { title: end.title.trim(), text: end.text.trim(), theme: end.theme } } : {}), ...(pwOn ? { pwType, pwHint, pwAnswer } : {}), ...(song ? { song } : {}) } }));
-      if (!ultimate) clearDraft();
+      clearDraft(kind);
     } catch (x) { setSendErr(x instanceof Error ? x.message : "Something went wrong."); }
     finally { setBusy(false); }
   };
@@ -155,9 +178,9 @@ export default function Send({ ultimate = false }: { ultimate?: boolean }) {
     <div className="mx-auto grid max-w-5xl gap-8 px-4 py-8 md:grid-cols-[1fr_20rem]">
       <div>
         <h1 className="flex items-center gap-2 font-display text-3xl text-blush-700"><GiftIcon className="h-8 w-8" />{ultimate ? "Ultimate Gift" : "Send a secret"}</h1>
-        {restored && !ultimate && (
+        {restored && (
           <div role="status" className="a-slide mt-3 flex items-center justify-between gap-3 rounded-2xl bg-lilac-100 px-4 py-2 text-sm">
-            <span>Draft restored</span>
+            <span>Draft restored{lost > 0 ? `. ${lost} ${lost === 1 ? "file" : "files"} couldn't be brought back, so add ${lost === 1 ? "it" : "them"} again.` : ""}</span>
             <button type="button" onClick={startOver} className="font-semibold text-blush-700 underline">Start over</button>
           </div>
         )}
@@ -278,7 +301,12 @@ export default function Send({ ultimate = false }: { ultimate?: boolean }) {
           </div>
         </Card>
         {!wide && step === 3 && letter && <div className="a-fade mt-6">{letter}</div>}
-        {preview && <UltimateViewer refId="preview" title={f.title} intro={f.message} pages={toViewPages(pages)} coverTheme={coverTheme} endTitle={end.title} endText={end.text} endTheme={end.theme} song={clip} onClose={() => setPreview(false)} closeLabel="Back to editing" />}
+        {preview && (
+          <div className="fixed inset-0 z-[70]" style={{ background: "var(--color-cream)" }}>
+            <GiftStage design={f.design} heading="Preview" song={clip} closeLabel="Back to editing" onClose={() => setPreview(false)} onStart={() => undefined} onFail={() => setPreview(false)}
+              items={previewItems} />
+          </div>
+        )}
         <div className="mt-4">{sendErr && <p role="alert" className="text-sm font-medium text-red-700">{sendErr}</p>}</div>
       </div>
 
