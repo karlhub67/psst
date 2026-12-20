@@ -87,7 +87,7 @@ export default function Send() {
     if (step !== 4) { setStep(step + 1); return; }
     setBusy(true); setSendErr("");
     try {
-      const { pwType, pwHint, pwAnswer, songUrl: _u, songStart: _s, songEnd: _e, songTitle: _t, ...rest } = f;
+      const { pwType, pwHint, pwAnswer, songUrl: _u, songStart: _s, songEnd: _e, songTitle: _t, songCover: _c, ...rest } = f;
       const song = clip ?? undefined;
       setDone(await api("/api/gifts", { method: "POST", body: { ...rest, ...(usePw ? { pwType, pwHint, pwAnswer } : {}), ...(song ? { song } : {}) } }));
       clearDraft();

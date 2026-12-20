@@ -2,17 +2,27 @@ import { useState, type FormEvent } from "react";
 import PageBar from "../components/PageBar";
 import { Button, ButtonLink, Card, Notice, TextField, Toggle } from "../components/ui";
 import { api, refreshMe } from "../lib/api";
-import { Link, navigate } from "../lib/router";
+import { Link, navigate, safeNext, useSearch } from "../lib/router";
 import { cleanUsername, nicknameError, usernameError, validSocialUrl } from "../lib/validate";
 
+/** Where to go after logging in or registering: the page the person came from (like the button they tapped on a gift). */
+function useAfterLogin() {
+  const q = new URLSearchParams(useSearch());
+  const next = safeNext(q.get("next"));
+  const inApp = q.get("app") === "1";
+  const keep = q.get("next") ? `?next=${encodeURIComponent(next)}${inApp ? "&app=1" : ""}` : "";
+  return { next, keep, go: () => navigate(next, { replace: true, inApp }) };
+}
+
 export default function Auth({ mode }: { mode: "login" | "register" }) {
+  const { keep, next } = useAfterLogin();
   return (
     <>
-    <PageBar to="/" />
+    <PageBar to={next === "/" ? "/" : undefined} />
     <div className="mx-auto max-w-lg px-4 py-4">
       <div role="tablist" aria-label="Account" className="mb-4 grid grid-cols-2 rounded-full bg-blush-100 p-1 text-center text-sm font-semibold">
-        <Link to="/login" role="tab" aria-selected={mode === "login"} className={`rounded-full py-2.5 ${mode === "login" ? "bg-white text-blush-700 shadow" : ""}`}>Log In</Link>
-        <Link to="/register" role="tab" aria-selected={mode === "register"} className={`rounded-full py-2.5 ${mode === "register" ? "bg-white text-blush-700 shadow" : ""}`}>Sign Up</Link>
+        <Link to={`/login${keep}`} role="tab" aria-selected={mode === "login"} className={`rounded-full py-2.5 ${mode === "login" ? "bg-white text-blush-700 shadow" : ""}`}>Log In</Link>
+        <Link to={`/register${keep}`} role="tab" aria-selected={mode === "register"} className={`rounded-full py-2.5 ${mode === "register" ? "bg-white text-blush-700 shadow" : ""}`}>Sign Up</Link>
       </div>
       {mode === "login" ? <Login /> : <Register />}
     </div>
@@ -21,6 +31,7 @@ export default function Auth({ mode }: { mode: "login" | "register" }) {
 }
 
 function Login() {
+  const after = useAfterLogin();
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [recover, setRecover] = useState(false);
@@ -40,7 +51,7 @@ function Login() {
         await api("/api/auth/login", { method: "POST", body: { username: u, password: p } });
       }
       await refreshMe();
-      if (!recover) navigate("/");
+      if (!recover) after.go();
     } catch (x) { setErr(x instanceof Error ? x.message : "Something went wrong."); }
     finally { setBusy(false); }
   };
@@ -50,7 +61,7 @@ function Login() {
         <h1 className="font-display text-3xl text-blush-700">Password changed</h1>
         <p className="mt-2 text-sm">Your <strong>new</strong> recovery code. Shown once. Save it.</p>
         <p className="my-4 rounded-2xl bg-lilac-100 p-4 text-center font-mono text-lg tracking-wider">{newCode}</p>
-        <ButtonLink to="/" className="w-full">Continue</ButtonLink>
+        <ButtonLink to={after.next} className="w-full">Continue</ButtonLink>
       </Card>
     );
   return (
@@ -65,13 +76,14 @@ function Login() {
       </form>
       <p className="mt-4 text-sm">
         <button type="button" onClick={() => { setRecover(!recover); setErr(""); }} className="font-semibold text-blush-700 underline">{recover ? "Back to log in" : "Lost your password? Use your recovery code"}</button>
-        {" · "}<Link to="/register" className="font-semibold text-blush-700 underline">Create an account</Link>
+        {" · "}<Link to={`/register${after.keep}`} className="font-semibold text-blush-700 underline">Create an account</Link>
       </p>
     </Card>
   );
 }
 
 function Register() {
+  const after = useAfterLogin();
   const [f, setF] = useState({ username: "", displayName: "", password: "", facebook: "", instagram: "", tiktok: "", age: false, showLinks: true });
   const [errs, setErrs] = useState<Record<string, string>>({});
   const [done, setDone] = useState("");
@@ -106,7 +118,7 @@ function Register() {
         <p className="mt-2 text-sm">No email recovery. This code is shown once.</p>
         <p className="my-4 rounded-2xl bg-lilac-100 p-4 text-center font-mono text-lg tracking-wider" aria-label="Your recovery code">{done}</p>
         <Notice tone="warn">Screenshot it or write it down.</Notice>
-        <div className="mt-4"><ButtonLink to="/" className="w-full">I saved it</ButtonLink></div>
+        <div className="mt-4"><Button className="w-full" onClick={after.go}>I saved it</Button></div>
       </Card>
     );
 
@@ -135,7 +147,7 @@ function Register() {
         {errs.form && <p role="alert" className="text-sm font-medium text-red-700">{errs.form}</p>}
         <Button type="submit" className="w-full" disabled={busy}>{busy ? "Creating…" : "Create Account"}</Button>
       </form>
-      <p className="mt-4 text-sm">Already have an account? <Link to="/login" className="font-semibold text-blush-700 underline">Log in</Link></p>
+      <p className="mt-4 text-sm">Already have an account? <Link to={`/login${after.keep}`} className="font-semibold text-blush-700 underline">Log in</Link></p>
     </Card>
   );
 }

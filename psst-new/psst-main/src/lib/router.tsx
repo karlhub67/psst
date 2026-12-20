@@ -19,9 +19,19 @@ export function useSearch(): string {
   return useSyncExternalStore(subscribe, () => window.location.search, () => "");
 }
 
-export function navigate(to: string, opts: { replace?: boolean } = {}) {
+/** True when this page was reached by tapping something inside the website (not by opening a link or typing the address). */
+export function openedInApp(): boolean {
+  return !!(window.history.state as { inApp?: boolean } | null)?.inApp;
+}
+
+/** Only same-site paths are allowed as a "go here after login" target (never another website). */
+export function safeNext(raw: string | null): string {
+  return raw && /^\/(?![/\\])/.test(raw) && !raw.startsWith("/login") && !raw.startsWith("/register") ? raw : "/";
+}
+
+export function navigate(to: string, opts: { replace?: boolean; inApp?: boolean } = {}) {
   if (to !== window.location.pathname + window.location.search) {
-    window.history[opts.replace ? "replaceState" : "pushState"]({}, "", to);
+    window.history[opts.replace ? "replaceState" : "pushState"]({ inApp: opts.inApp ?? true }, "", to);
     window.dispatchEvent(new Event("psst:nav"));
   }
   window.scrollTo(0, 0);

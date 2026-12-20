@@ -46,12 +46,35 @@ export function postTextError(raw: string): string {
   return "";
 }
 
-export const MAX_SONG_SECONDS = 60;
+export const MAX_SONG_SECONDS = 45;
 /** Spotify track id from a pasted link (open.spotify.com/track/..., /intl-xx/track/..., or spotify:track:...). Empty if it isn't one. */
 export function spotifyId(raw: string): string {
   const t = raw.trim();
   const m = t.match(/^spotify:track:([A-Za-z0-9]{22})$/) || t.match(/^https:\/\/open\.spotify\.com\/(?:intl-[a-z-]+\/)?track\/([A-Za-z0-9]{22})(?:[/?#].*)?$/);
   return m ? m[1] : "";
+}
+/** YouTube video id from a pasted link (youtu.be/..., youtube.com/watch?v=..., /shorts/..., /embed/..., /live/...). Empty if it isn't one. */
+export function youtubeId(raw: string): string {
+  const t = raw.trim();
+  let u: URL;
+  try { u = new URL(t); } catch { return ""; }
+  if (u.protocol !== "https:") return "";
+  const host = u.hostname.replace(/^(?:www|m|music)\./, "");
+  const ok = (v: string | null | undefined) => (v && /^[A-Za-z0-9_-]{11}$/.test(v) ? v : "");
+  if (host === "youtu.be") return ok(u.pathname.split("/")[1]);
+  if (host === "youtube.com" || host === "youtube-nocookie.com") {
+    const parts = u.pathname.split("/").filter(Boolean);
+    if (parts[0] === "watch") return ok(u.searchParams.get("v"));
+    if (["shorts", "embed", "live", "v"].includes(parts[0])) return ok(parts[1]);
+  }
+  return "";
+}
+/** Which service a pasted song link is from, and its id. */
+export type SongSource = { src: "spotify" | "youtube"; id: string };
+export function songSource(raw: string): SongSource | null {
+  const sp = spotifyId(raw); if (sp) return { src: "spotify", id: sp };
+  const yt = youtubeId(raw); if (yt) return { src: "youtube", id: yt };
+  return null;
 }
 /** "1:30", "90" or "1.30" to seconds. NaN if it isn't a time. */
 export function parseTime(raw: string): number {
@@ -64,10 +87,10 @@ export const fmtTime = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor
 /** Error text for the song section, or "" when it's fine (or empty). */
 export function songError(url: string, start: string, end: string): string {
   if (!url.trim()) return "";
-  if (!spotifyId(url)) return "Paste a Spotify song link.";
+  if (!songSource(url)) return "Paste a Spotify or YouTube song link.";
   const a = parseTime(start), b = parseTime(end);
   if (Number.isNaN(a) || Number.isNaN(b)) return "Use times like 1:30.";
   if (b <= a) return "End must be after start.";
-  if (b - a > MAX_SONG_SECONDS) return "Max 1 minute.";
+  if (b - a > MAX_SONG_SECONDS) return "Max 45 seconds.";
   return "";
 }
