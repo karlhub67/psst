@@ -83,6 +83,8 @@ export default function Settings() {
 
       <Section title="Go to"><LinkList items={shortcuts} /></Section>
 
+      {me?.isOwner && <Section title="Owner"><LinkList items={[{ to: "/owner", label: "All gifts (view and edit)" }]} /></Section>}
+
       {me && (
         <>
           <Section title="Privacy">
@@ -98,7 +100,7 @@ export default function Settings() {
 
       <Section title="Terms and policies"><LinkList items={legal} /></Section>
 
-      {me && <Section title="Danger zone"><Button variant="danger" onClick={() => setModal("delete")}>Delete my account</Button></Section>}
+      {me && !me.isOwner && <Section title="Danger zone"><Button variant="danger" onClick={() => setModal("delete")}>Delete my account</Button></Section>}
 
       {modal === "recovery" && (
         <Modal title="New recovery code" onClose={close}>

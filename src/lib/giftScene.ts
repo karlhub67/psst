@@ -32,8 +32,9 @@ export type SceneUI = {
   idx: number;
   count: number;
   last: boolean;           // the last item is showing
+  showPrev: boolean;       // there is an earlier item to go back to
   showNext: boolean;
-  showReplay: boolean;
+  showReplay: boolean;     // only once the last item is showing
 };
 
 export type SceneOpts = {
@@ -52,6 +53,7 @@ export type GiftScene = {
   setSongPlaying(on: boolean): void;
   setSongHint(text: string | null): void;
   next(): void;
+  prev(): void;
   advance(): void;
   closeRead(): void;
   reset(): void;
@@ -154,24 +156,41 @@ export function createGiftScene(stage: HTMLElement, canvas: HTMLCanvasElement, o
   /* ---------- letters: word wrap + pages ---------- */
   var LW = 1.3, mctx = mkCanvas(8, 8).getContext("2d");
   var TXT_W = 380, PW = 560, PH = 741;
-  function wrapText(text, size) {
+  function wrapText(text, size, maxW) {
+    maxW = maxW || TXT_W;
     mctx.font = size + "px " + FAM;
     var out = [], paras = String(text).replace(/\r/g, "").split("\n");
     paras.forEach(function (p) {
       if (!p.trim()) { out.push(""); return; }
       var words = p.split(/\s+/), line = "";
       words.forEach(function (w) {
-        while (mctx.measureText(w).width > TXT_W) { // a very long word: break it
-          var k = w.length; while (k > 1 && mctx.measureText(w.slice(0, k)).width > TXT_W) k--;
+        while (mctx.measureText(w).width > maxW) { // a very long word: break it
+          var k = w.length; while (k > 1 && mctx.measureText(w.slice(0, k)).width > maxW) k--;
           if (line) { out.push(line); line = ""; }
           out.push(w.slice(0, k)); w = w.slice(k);
         }
         var test = line ? line + " " + w : w;
-        if (line && mctx.measureText(test).width > TXT_W) { out.push(line); line = w; } else line = test;
+        if (line && mctx.measureText(test).width > maxW) { out.push(line); line = w; } else line = test;
       });
       if (line) out.push(line);
     });
     return out;
+  }
+  // A photo's words go under the picture on the same card. The picture shrinks a little (and then the writing) to make room;
+  // whatever still doesn't fit comes out as a letter right after the photo. The card is never taller than a letter.
+  function captionLayout(text) {
+    var t = String(text || "").trim();
+    if (!t) return { H: 700, side: 480, size: 38, lh: 44, lines: [], rest: "" };
+    var sizes = [36, 32, 30, 28, 26, 24], i, size, lh, lines, need, side;
+    for (i = 0; i < sizes.length; i++) {
+      size = sizes[i]; lh = Math.round(size * 1.3); lines = wrapText(t, size, 460); need = lines.length * lh;
+      side = Math.min(480, PH - 138 - need);
+      if (side >= (size >= 30 ? 400 : 340)) return { H: Math.max(700, 40 + side + 34 + size + (lines.length - 1) * lh + 70), side: side, size: size, lh: lh, lines: lines, rest: "" };
+    }
+    size = 26; lh = 34; side = 340; lines = wrapText(t, size, 460);
+    var cap = Math.max(1, Math.floor((PH - 138 - side) / lh)), rest = lines.slice(cap).map(function (l) { return l || "\n"; }).join(" ").replace(/ ?\n ?/g, "\n").trim();
+    lines = lines.slice(0, cap);
+    return { H: Math.max(700, 40 + side + 34 + size + (lines.length - 1) * lh + 70), side: side, size: size, lh: lh, lines: lines, rest: rest };
   }
   function titleLines(title) {
     if (!title) return { size: 0, lines: [] };
@@ -244,31 +263,34 @@ export function createGiftScene(stage: HTMLElement, canvas: HTMLCanvasElement, o
       pill(g, W / 2, 628, hw, 40, "#efe7fb"); g.fillStyle = "#5a2a49"; g.fillText(pg.hint, W / 2, 637, 400);
     }
     drawHeart(g, W / 2, 678, 15, "#d94f8d");
-    if (pg.pages > 1) { g.fillStyle = "#8a6a80"; g.font = "20px " + FAM; g.fillText((pg.page + 1) + " / " + pg.pages, W / 2, 712); }
     var t = new T.CanvasTexture(c); t.anisotropy = maxAniso; return t;
   }
 
   // a polaroid (photo or video poster): a soft placeholder until the real picture has loaded
   function resolveSrc(src) { return Promise.resolve(typeof src === "function" ? src() : src); }
-  function drawCover(g, el, w, h) { var s = Math.max(480 / w, 480 / h), dw = w * s, dh = h * s; g.drawImage(el, 40 + (480 - dw) / 2, 40 + (480 - dh) / 2, dw, dh); }
-  function photoTex(cfg, isVideo) {
-    var W = 560, H = 700, c = mkCanvas(W, H), g = c.getContext("2d"), t = new T.CanvasTexture(c), started = false;
+  function drawCover(g, el, w, h, x0, side) { var s = Math.max(side / w, side / h), dw = w * s, dh = h * s; g.drawImage(el, x0 + (side - dw) / 2, 40 + (side - dh) / 2, dw, dh); }
+  function photoTex(cfg, isVideo, lay) {
+    var W = 560, H = lay.H, side = lay.side, x0 = (W - side) / 2, k = side / 480;
+    var c = mkCanvas(W, H), g = c.getContext("2d"), t = new T.CanvasTexture(c), started = false;
     t.anisotropy = maxAniso;
     function badge() { // a play button on top of a video
-      g.save(); g.fillStyle = "rgba(255,255,255,.9)"; g.beginPath(); g.arc(280, 280, 62, 0, Math.PI * 2); g.fill();
-      g.fillStyle = "#d94f8d"; g.beginPath(); g.moveTo(262, 248); g.lineTo(312, 280); g.lineTo(262, 312); g.closePath(); g.fill(); g.restore();
+      var cy = 40 + side / 2;
+      g.save(); g.fillStyle = "rgba(255,255,255,.9)"; g.beginPath(); g.arc(W / 2, cy, 62, 0, Math.PI * 2); g.fill();
+      g.fillStyle = "#d94f8d"; g.beginPath(); g.moveTo(W / 2 - 18, cy - 32); g.lineTo(W / 2 + 32, cy); g.lineTo(W / 2 - 18, cy + 32); g.closePath(); g.fill(); g.restore();
     }
     function frame(drawPic) {
       g.fillStyle = "#fffdf8"; g.fillRect(0, 0, W, H);
       g.strokeStyle = "#f0a9c6"; g.lineWidth = 3; g.strokeRect(6, 6, W - 12, H - 12);
-      g.save(); g.beginPath(); g.rect(40, 40, 480, 480); g.clip(); drawPic(); g.restore();
-      g.strokeStyle = "rgba(90,42,73,.15)"; g.lineWidth = 2; g.strokeRect(40, 40, 480, 480);
+      g.save(); g.beginPath(); g.rect(x0, 40, side, side); g.clip(); drawPic(); g.restore();
+      g.strokeStyle = "rgba(90,42,73,.15)"; g.lineWidth = 2; g.strokeRect(x0, 40, side, side);
       if (isVideo) badge();
-      g.textAlign = "center"; g.fillStyle = "#5a2a49"; g.font = "38px " + FAM;
-      ink(g, cfg.caption || "", W / 2, 600, 460, 1); drawHeart(g, W / 2, 656, 13, "#d94f8d");
+      g.textAlign = "center"; g.fillStyle = "#5a2a49"; g.font = lay.size + "px " + FAM;
+      for (var i = 0; i < lay.lines.length; i++) ink(g, lay.lines[i], W / 2, 40 + side + 34 + lay.size + i * lay.lh, 470, 1); // the words under the picture
+      drawHeart(g, W / 2, H - 44, 13, "#d94f8d");
       t.needsUpdate = true;
     }
     frame(function () {
+      g.save(); g.translate(x0 - 40 * k, 40 - 40 * k); g.scale(k, k); // the placeholder is drawn for a 480 square; scale it to this one
       var gr = g.createLinearGradient(0, 40, 0, 520);
       if (isVideo) { gr.addColorStop(0, "#4a3a56"); gr.addColorStop(1, "#2b2033"); } else { gr.addColorStop(0, "#f9c5d9"); gr.addColorStop(1, "#d9c6f0"); }
       g.fillStyle = gr; g.fillRect(40, 40, 480, 480);
@@ -278,6 +300,7 @@ export function createGiftScene(stage: HTMLElement, canvas: HTMLCanvasElement, o
         g.fillStyle = "#c9a8ea"; g.beginPath(); g.moveTo(40, 520); g.lineTo(130, 420); g.lineTo(250, 520); g.fill();
       }
       if (!isVideo) drawHeart(g, 280, 280, 22, "rgba(255,255,255,.85)");
+      g.restore();
     });
     function begin() { // fetch and draw the real picture (once)
       if (started || !cfg.src) return; started = true;
@@ -286,11 +309,11 @@ export function createGiftScene(stage: HTMLElement, canvas: HTMLCanvasElement, o
         if (isVideo) {
           var v = document.createElement("video"); v.muted = true; v.playsInline = true; v.preload = "auto"; v.crossOrigin = "anonymous";
           v.onloadeddata = function () { try { v.currentTime = Math.min(0.1, (v.duration || 1) / 2); } catch (e) { /* keep the placeholder */ } };
-          v.onseeked = function () { if (disposed) return; frame(function () { drawCover(g, v, v.videoWidth || 480, v.videoHeight || 480); }); v.removeAttribute("src"); v.load(); };
+          v.onseeked = function () { if (disposed) return; frame(function () { drawCover(g, v, v.videoWidth || 480, v.videoHeight || 480, x0, side); }); v.removeAttribute("src"); v.load(); };
           v.src = url;
         } else {
           var im = new Image(); im.crossOrigin = "anonymous"; im.referrerPolicy = "no-referrer";
-          im.onload = function () { if (!disposed) frame(function () { drawCover(g, im, im.width, im.height); }); };
+          im.onload = function () { if (!disposed) frame(function () { drawCover(g, im, im.width, im.height, x0, side); }); };
           im.src = url;
         }
       }).catch(function () { /* the placeholder stays */ });
@@ -512,8 +535,9 @@ export function createGiftScene(stage: HTMLElement, canvas: HTMLCanvasElement, o
     opts.onUI({
       step: step, hint: hint, revealed: revealed, busy: busy, readMode: readMode, waiting: waiting, idx: idx, count: items.length,
       last: revealed && items.length > 0 && idx === items.length - 1,
-      showNext: revealed && !busy && idx < items.length - 1,
-      showReplay: revealed && !busy && !readMode
+      showPrev: revealed && !busy && !readMode && idx > 0,
+      showNext: revealed && !busy && !readMode && idx < items.length - 1,
+      showReplay: revealed && !busy && !readMode && items.length > 0 && idx === items.length - 1
     });
   }
   var updateUI = emitUI, syncButtons = emitUI;
@@ -523,7 +547,7 @@ export function createGiftScene(stage: HTMLElement, canvas: HTMLCanvasElement, o
   var GROUND_X = 1.8, GROUND_Z = 0.5;
   function mkItem(cfg, g, o) {
     g.rotation.order = "YXZ"; g.visible = false; scene.add(g);
-    var it = { cfg: cfg, type: cfg.type, group: g, state: "hidden", playing: false, readable: false, tap: function () {}, stop: function () {}, update: function () {}, reset: function () {}, prepare: function () {} };
+    var it = { cfg: cfg, type: cfg.type, group: g, state: "hidden", slot: null, playing: false, readable: false, tap: function () {}, stop: function () {}, update: function () {}, reset: function () {}, prepare: function () {} };
     for (var k in o) it[k] = o[k];
     return it;
   }
@@ -539,9 +563,9 @@ export function createGiftScene(stage: HTMLElement, canvas: HTMLCanvasElement, o
   function triangle(r) { var s = new T.Shape(); s.moveTo(r, 0); s.lineTo(-r * .6, r * .85); s.lineTo(-r * .6, -r * .85); s.lineTo(r, 0); return new T.ShapeGeometry(s); }
 
   // letters, photos and videos: a flat card
-  function cardItem(cfg, hint) {
+  function cardItem(cfg, hint, lay) {
     var isPhoto = cfg.type === "photo", isVideo = cfg.type === "video", pic = isPhoto || isVideo;
-    var h = pic ? LW * 700 / 560 : LW * 741 / 560, tex = pic ? photoTex(cfg, isVideo) : letterTex(cfg);
+    var h = pic ? LW * lay.H / 560 : LW * 741 / 560, tex = pic ? photoTex(cfg, isVideo, lay) : letterTex(cfg);
     var g = new T.Group();
     g.add(new T.Mesh(new T.PlaneGeometry(LW, h), new T.MeshStandardMaterial({ map: tex, roughness: .95, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: .32 })));
     g.add(new T.Mesh(new T.PlaneGeometry(LW, h), new T.MeshStandardMaterial({ color: 0xfcf3e3, roughness: 1, side: T.BackSide })));
@@ -686,8 +710,13 @@ export function createGiftScene(stage: HTMLElement, canvas: HTMLCanvasElement, o
   function buildItems(list) {
     var letters = 0;
     list.forEach(function (cfg) {
-      if (cfg.type === "photo") items.push(cardItem(cfg, "A photo for you. Tap it to look closer"));
-      else if (cfg.type === "video") items.push(cardItem(cfg, "A video for you. Tap it to watch"));
+      if (cfg.type === "photo" || cfg.type === "video") {
+        var lay = captionLayout(cfg.caption);
+        items.push(cardItem(cfg, cfg.type === "photo" ? "A photo for you. Tap it to look closer" : "A video for you. Tap it to watch", lay));
+        if (lay.rest) layoutLetter({ type: "letter", kicker: "CONTINUED", title: "", text: lay.rest }).forEach(function (pg) {
+          items.push(cardItem(Object.assign({ type: "letter" }, pg), "Tap the page to read it"));
+        });
+      }
       else if (cfg.type === "voice") items.push(voiceItem(cfg));
       else if (cfg.type === "song") items.push(songItem(cfg));
       else {
@@ -730,7 +759,9 @@ export function createGiftScene(stage: HTMLElement, canvas: HTMLCanvasElement, o
     }, delay || 0);
   }
   function dropCurrent(then) {
-    var it = items[idx], k = groundCount++, side = k % 2 ? 1 : -1, layer = Math.floor(k / 2);
+    var it = items[idx];
+    if (it.slot === null) it.slot = groundCount++; // an item keeps its own place on the ground, so going back and forth never piles it up twice
+    var k = it.slot, side = k % 2 ? 1 : -1, layer = Math.floor(k / 2);
     busy = true; revealed = false; readMode = false; it.stop(); it.state = "dropping"; updateUI();
     var lay = Math.min(layer, 8); // a long gift makes a pile that stops growing
     var gx = side * GROUND_X - side * lay * .1, gz = GROUND_Z + lay * .15, gy = it.gr.gy + lay * .05, yaw = -side * .35 + (layer % 2 ? .15 : -.1);
@@ -750,6 +781,10 @@ export function createGiftScene(stage: HTMLElement, canvas: HTMLCanvasElement, o
   function nextItem() {
     if (!revealed || busy || idx >= items.length - 1) return;
     dropCurrent(function () { showItem(idx + 1, 0); });
+  }
+  function prevItem() {
+    if (!revealed || busy || idx <= 0) return;
+    dropCurrent(function () { showItem(idx - 1, 0); });
   }
 
   /* ---------- opening the box ---------- */
@@ -808,7 +843,7 @@ export function createGiftScene(stage: HTMLElement, canvas: HTMLCanvasElement, o
   }
   function reset() {
     anims = []; busy = false; step = 0; revealed = false; readMode = false; rb = 0; idleAmp = 1; idx = 0; groundCount = 0; waiting = false; started = false; songHint = null;
-    items.forEach(function (it) { it.reset(); it.state = "hidden"; it.group.visible = false; });
+    items.forEach(function (it) { it.reset(); it.state = "hidden"; it.slot = null; it.group.visible = false; });
     strapA.reset(); strapB.reset();
     bow.visible = true; bow.position.set(0, BOW_Y, 0); bow.rotation.set(0, 0, 0); bow.scale.set(1, 1, 1); setFade(bowMats, 1);
     lidPivot.rotation.x = 0; glow.material.opacity = 0; clearParticles();
@@ -837,6 +872,7 @@ export function createGiftScene(stage: HTMLElement, canvas: HTMLCanvasElement, o
   function onKey(ev) {
     if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); advance(); }
     else if (ev.key === "ArrowRight" || ev.key === "n") { if (readMode) setRead(false); nextItem(); }
+    else if (ev.key === "ArrowLeft" || ev.key === "p") { if (readMode) setRead(false); prevItem(); }
     else if (ev.key === "Escape") setRead(false);
   }
   canvas.addEventListener("pointerdown", onDown);
@@ -922,6 +958,7 @@ export function createGiftScene(stage: HTMLElement, canvas: HTMLCanvasElement, o
     },
     setSongHint(text) { if (songHint !== text) { songHint = text; updateUI(); } },
     next() { if (readMode) setRead(false); nextItem(); },
+    prev() { if (readMode) setRead(false); prevItem(); },
     advance: advance,
     closeRead() { setRead(false); },
     reset: reset,

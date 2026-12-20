@@ -103,17 +103,19 @@ export default function GiftStage({ design, items, song: songClip, onStart, onFa
             {[0, 1, 2].map((i) => <i key={i} className={`h-2.5 w-2.5 rounded-full transition-all duration-300 ${i < step ? "scale-125 bg-blush-500" : "bg-blush-300"}`} />)}
           </div>
         )}
-        {mid && ui.count > 2 && !ui.readMode && <p aria-hidden="true" className="m-0 text-sm text-blush-700/80">{ui.idx + 1} / {ui.count}</p>}
-        <div className="flex gap-2.5">
-          {mid && ui?.showReplay && (
-            <button type="button" onClick={() => { control.current?.stop(); scene.current?.reset(); }}
-              className="press pointer-events-auto rounded-full border-[1.5px] border-blush-300 bg-white/80 px-6 py-2.5 text-base text-ink">Replay</button>
-          )}
-          {mid && ui?.showNext && (
-            <button type="button" onClick={() => scene.current?.next()}
-              className="press pointer-events-auto rounded-full bg-blush-500 px-6 py-2.5 text-base text-white shadow-lg shadow-blush-500/35">Next</button>
-          )}
-        </div>
+        {mid && !ui?.readMode && (
+          <div className="flex items-center gap-2.5">
+            {/* < goes back to the item before, > goes on to the next one. Replay only shows up once the last one is out. The gift's size is never shown, so it stays a surprise. */}
+            <button type="button" aria-label="Previous" disabled={!ui?.showPrev} onClick={() => scene.current?.prev()}
+              className={`press pointer-events-auto grid h-12 w-12 place-items-center rounded-full border-[1.5px] border-blush-300 bg-white/85 text-2xl font-semibold leading-none text-blush-700 ${ui?.showPrev ? "" : "invisible"}`}>&lt;</button>
+            {ui?.showReplay && (
+              <button type="button" onClick={() => { control.current?.stop(); scene.current?.reset(); }}
+                className="press pointer-events-auto rounded-full border-[1.5px] border-blush-300 bg-white/85 px-6 py-2.5 text-base text-ink">Replay</button>
+            )}
+            <button type="button" aria-label="Next" disabled={!ui?.showNext} onClick={() => scene.current?.next()}
+              className={`press pointer-events-auto grid h-12 w-12 place-items-center rounded-full bg-blush-500 text-2xl font-semibold leading-none text-white shadow-lg shadow-blush-500/35 ${ui?.showNext ? "" : "invisible"}`}>&gt;</button>
+          </div>
+        )}
       </div>
       {video && (
         <div role="dialog" aria-modal="true" aria-label="Video" className="absolute inset-0 z-30 grid place-items-center bg-black/80 p-4">

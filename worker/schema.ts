@@ -92,6 +92,9 @@ export const SCHEMA: string[] = [
   `CREATE INDEX IF NOT EXISTS media_gift ON media(gift_id)`,
   `CREATE INDEX IF NOT EXISTS media_owner ON media(owner_id, created_at)`,
   `CREATE TABLE IF NOT EXISTS media_chunks (media_id TEXT NOT NULL, n INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (media_id, n))`,
+  // ---- migrations/0007_owner.sql ----
+  // One row per pending owner login: a keyed hash of the emailed 6-digit code (never the code), a try counter and an expiry.
+  `CREATE TABLE IF NOT EXISTS owner_otp (ticket_hash TEXT PRIMARY KEY, code_hash TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL)`,
 ];
 
 /**

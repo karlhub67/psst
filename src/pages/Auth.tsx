@@ -36,6 +36,19 @@ function Login() {
   const [busy, setBusy] = useState(false);
   const [recover, setRecover] = useState(false);
   const [newCode, setNewCode] = useState("");
+  const [ticket, setTicket] = useState(""); // set when the account needs a second step: a code that was emailed
+  const verify = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const code = String(new FormData(e.currentTarget).get("code") ?? "").trim();
+    if (!/^\d{6}$/.test(code)) return setErr("Enter the 6-digit code.");
+    setBusy(true); setErr("");
+    try {
+      await api("/api/auth/owner/verify", { method: "POST", body: { ticket, code } });
+      await refreshMe();
+      after.go();
+    } catch (x) { setErr(x instanceof Error ? x.message : "Something went wrong."); }
+    finally { setBusy(false); }
+  };
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const d = new FormData(e.currentTarget);
@@ -48,13 +61,26 @@ function Login() {
         const r = await api<{ recoveryCode: string }>("/api/auth/recover", { method: "POST", body: { username: u, code: String(d.get("c") ?? ""), password: p } });
         setNewCode(r.recoveryCode);
       } else {
-        await api("/api/auth/login", { method: "POST", body: { username: u, password: p } });
+        const r = await api<{ needCode?: boolean; ticket?: string }>("/api/auth/login", { method: "POST", body: { username: u, password: p } });
+        if (r.needCode && r.ticket) { setTicket(r.ticket); return; }
       }
       await refreshMe();
       if (!recover) after.go();
     } catch (x) { setErr(x instanceof Error ? x.message : "Something went wrong."); }
     finally { setBusy(false); }
   };
+  if (ticket)
+    return (
+      <Card>
+        <h1 className="font-display text-3xl text-blush-700">Check your email</h1>
+        <p className="mt-2 text-sm text-ink/70">Enter the 6-digit code we just sent you. It works for 10 minutes.</p>
+        <form onSubmit={verify} className="mt-5 space-y-4" noValidate>
+          <TextField label="Verification code" name="code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} error={err} />
+          <Button type="submit" className="w-full" disabled={busy}>{busy ? "Please wait…" : "Verify"}</Button>
+        </form>
+        <p className="mt-4 text-sm"><button type="button" onClick={() => { setTicket(""); setErr(""); }} className="font-semibold text-blush-700 underline">Back to log in</button></p>
+      </Card>
+    );
   if (newCode)
     return (
       <Card>

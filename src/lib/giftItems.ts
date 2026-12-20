@@ -23,12 +23,18 @@ export function giftItems(c: GiftContent): SceneItem[] {
 export function ultimateItems(c: GiftContent & { pages: ViewPage[]; end?: { title: string; text: string } | null }, src: (m: ViewMedia) => Src): SceneItem[] {
   const out: SceneItem[] = [{ type: "letter", kicker: "AN ULTIMATE GIFT", title: c.title.trim() || "Something special for you", text: c.message, hint: c.hint.trim() }];
   c.pages.forEach((pg, i) => {
-    for (const m of pg.media) {
-      if (m.k === "image") out.push({ type: "photo", src: src(m) });
-      else if (m.k === "video") out.push({ type: "video", src: src(m) });
-      else out.push({ type: "voice", src: src(m), title: "Voice note" });
-    }
-    if (pg.text.trim()) out.push({ type: "letter", kicker: `PAGE ${i + 1}`, title: "", text: pg.text });
+    const media: SceneItem[] = pg.media.map((m) => {
+      if (m.k === "image") return { type: "photo", src: src(m) } as SceneItem;
+      if (m.k === "video") return { type: "video", src: src(m) } as SceneItem;
+      return { type: "voice", src: src(m), title: "Voice note" } as SceneItem;
+    });
+    const text = pg.text.trim();
+    // The words a sender put on a page with photos are written under the photo (the last one of the page), not on a separate letter.
+    let at = -1;
+    media.forEach((it, j) => { if (it.type === "photo") at = j; });
+    if (text && at >= 0) (media[at] as { caption?: string }).caption = text;
+    out.push(...media);
+    if (text && at < 0) out.push({ type: "letter", kicker: `PAGE ${i + 1}`, title: "", text: pg.text });
   });
   out.push(...songItem(c.song));
   out.push({ type: "letter", kicker: "THE END", title: c.end?.title?.trim() || "That's everything", text: c.end?.text?.trim() || "Made with love on Psst!" });

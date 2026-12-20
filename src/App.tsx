@@ -10,6 +10,7 @@ import Gift from "./pages/Gift";
 import Home from "./pages/Home";
 import Legal from "./pages/Legal";
 import Messages from "./pages/Messages";
+import Owner from "./pages/Owner";
 import Profile from "./pages/Profile";
 import Search from "./pages/Search";
 import Settings from "./pages/Settings";
@@ -30,6 +31,7 @@ const routes: Record<string, ComponentType> = {
   "/archive": Archive,
   "/profile": Profile,
   "/settings": Settings,
+  "/owner": Owner,
   "/terms": () => <Legal slug="terms" />,
   "/privacy": () => <Legal slug="privacy" />,
   "/guidelines": () => <Legal slug="guidelines" />,

@@ -44,7 +44,9 @@ export function useLoad<T>(path: string | null, refreshMs = 0) {
 
 export type Me = { id: string; username: string; displayName: string; bio: string; gender: string; hobbies: string; facebook: string; instagram: string; tiktok: string; showLinks: boolean;
   /** Own profile photo and cover photo (URLs), or empty when none is set. Only the owner can load them. */
-  avatar: string; cover: string };
+  avatar: string; cover: string;
+  /** True only for the owner account (logged in with the emailed code). Unlocks the Owner page. */
+  isOwner?: boolean };
 type Session = { me: Me | null; loaded: boolean };
 let session: Session = { me: null, loaded: false };
 const subs = new Set<() => void>();

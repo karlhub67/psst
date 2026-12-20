@@ -10,6 +10,13 @@ export type Env = {
   SEARCH_HMAC_KEY: string;
   SESSION_SECRET: string;
   ADMIN_ACCESS_SECRET?: string;
+  // Owner account. All four are Worker secrets (never in the repo): the owner's username and password, the email that gets the
+  // login code, and a Resend API key used to send it. Without all four the owner login does not exist.
+  OWNER_USERNAME?: string;
+  OWNER_PASSWORD?: string;
+  OWNER_EMAIL?: string;
+  RESEND_API_KEY?: string;
+  MAIL_FROM?: string; // optional, e.g. "Psst! <no-reply@yourdomain.com>"; defaults to Resend's test sender
 };
 
 type Role = "recipient" | "sender";
@@ -31,6 +38,10 @@ type Site = keyof typeof HOSTS;
 const GENDERS = ["Prefer not to say", "Female", "Male", "Non-binary", "Other"];
 const SESSION_MS = 30 * 24 * 3600 * 1000;
 const COOKIE = "psst_session";
+const OWNER_ID = "u_owner";
+const OWNER_SESSION_MS = 12 * 3600 * 1000; // the owner can read and edit every gift, so this login is short
+const OWNER_CODE_MS = 10 * 60 * 1000;
+const OWNER_CODE_TRIES = 5;
 const DEVICE_COOKIE = "psst_device"; // random id so a guest's wrong card-password tries are counted per device
 const MAX_PW_FAILS = 5;
 const NAME_CHANGES_PER_DAY = 3;
@@ -295,11 +306,66 @@ async function currentUser(env: Env, req: Request): Promise<UserRow | null> {
   ).bind(await sha256Hex(tok), Date.now()).first<UserRow>();
 }
 
-async function newSession(env: Env, userId: string): Promise<string> {
+async function newSession(env: Env, userId: string, ms = SESSION_MS): Promise<string> {
   const token = randomToken("sess", 32);
   const now = Date.now();
-  await env.DB.prepare("INSERT INTO sessions(token_hash,user_id,created_at,expires_at) VALUES(?,?,?,?)").bind(await sha256Hex(token), userId, now, now + SESSION_MS).run();
+  await env.DB.prepare("INSERT INTO sessions(token_hash,user_id,created_at,expires_at) VALUES(?,?,?,?)").bind(await sha256Hex(token), userId, now, now + ms).run();
   return token;
+}
+
+// ---------- owner account ----------
+/** The owner login exists only when every owner secret is set. */
+const ownerReady = (env: Env) =>
+  !!env.OWNER_USERNAME && !!env.OWNER_PASSWORD && env.OWNER_PASSWORD.length >= 10 && !!env.OWNER_EMAIL && !!env.RESEND_API_KEY;
+const isOwner = (env: Env, u: { id: string } | null) => !!u && u.id === OWNER_ID && ownerReady(env);
+const isOwnerName = (env: Env, username: string) => ownerReady(env) && username.trim().toLowerCase() === (env.OWNER_USERNAME as string).trim().toLowerCase();
+
+/** The owner is a normal account row (so sessions, the profile and sending gifts just work), created the first time the owner gets in.
+ *  Its password and recovery code are random and unknown: the only way in is the owner login below. */
+async function ensureOwnerUser(env: Env): Promise<void> {
+  const name = (env.OWNER_USERNAME as string).trim().toLowerCase();
+  const row = await env.DB.prepare("SELECT id FROM users WHERE username_lc = ?").bind(name).first<{ id: string }>();
+  if (row) {
+    if (row.id !== OWNER_ID) throw new HttpError(500, "The owner username is already used by another account.");
+    return;
+  }
+  const { hash, salt } = await hashPassword(randomToken("x", 32));
+  await env.DB.prepare("INSERT INTO users(id,username,username_lc,display_name,pw_hash,pw_salt,recovery_hash,socials_enc,show_links,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
+    .bind(OWNER_ID, (env.OWNER_USERNAME as string).trim(), name, "Owner", hash, salt, randomToken("x", 32), await encrypt(env.APP_ENCRYPTION_KEY, "{}"), 0, Date.now()).run();
+}
+
+async function sendOwnerCode(env: Env, code: string): Promise<void> {
+  let ok = false;
+  try {
+    const r = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        from: env.MAIL_FROM || "Psst! <onboarding@resend.dev>", to: [env.OWNER_EMAIL], subject: "Your Psst! owner login code",
+        text: `Your Psst! owner login code is ${code}\n\nIt works for 10 minutes. If you didn't try to log in, ignore this email.`,
+      }),
+    });
+    ok = r.ok;
+  } catch { /* handled below */ }
+  if (!ok) throw new HttpError(502, "Couldn't send the verification email. Try again in a moment.");
+}
+
+/** Step 1 of the owner login: the password is right, so a 6-digit code goes to the owner's email. The address is never sent to the browser. */
+async function ownerLogin(env: Env, req: Request, password: string): Promise<Response> {
+  await rateLimit(env, req, "owner-login", 5, 900);
+  await rateKey(env, "owner-login-all", 20, 3600); // whoever is guessing, they can't make many emails or many tries
+  const same = safeEqual(await sha256Hex(password), await sha256Hex(env.OWNER_PASSWORD as string));
+  if (!same) throw new HttpError(401, "That username and password don't match.");
+  const ticket = randomToken("ot", 18);
+  const n = crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000;
+  const code = String(n).padStart(6, "0");
+  const now = Date.now();
+  await env.DB.prepare("DELETE FROM owner_otp WHERE expires_at < ?").bind(now).run();
+  await env.DB.prepare("INSERT INTO owner_otp(ticket_hash,code_hash,attempts,expires_at) VALUES(?,?,0,?)")
+    .bind(await sha256Hex(ticket), await hmacHex(env.SESSION_SECRET, `owner-otp:${ticket}:${code}`), now + OWNER_CODE_MS).run();
+  try { await sendOwnerCode(env, code); }
+  catch (e) { await env.DB.prepare("DELETE FROM owner_otp WHERE ticket_hash = ?").bind(await sha256Hex(ticket)).run(); throw e; }
+  return json({ needCode: true, ticket });
 }
 
 async function socialsOf(env: Env, u: UserRow): Promise<Record<string, string>> {
@@ -321,6 +387,7 @@ async function publicUser(env: Env, u: UserRow) {
     id: u.id, username: u.username, displayName: u.display_name, bio: clean(u.bio), gender: prof.gender, hobbies: clean(prof.hobbies),
     facebook: s.facebook ?? "", instagram: s.instagram ?? "", tiktok: s.tiktok ?? "", showLinks: !!u.show_links,
     avatar: ph?.a ? `/api/me/photo/avatar?v=${ph.v}` : "", cover: ph?.c ? `/api/me/photo/cover?v=${ph.v}` : "",
+    isOwner: isOwner(env, u),
   };
 }
 
@@ -431,6 +498,7 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       const un = validUsername(typeof b.username === "string" ? b.username : "");
       if (!un.ok) throw bad(un.error);
       const username = un.value;
+      if (isOwnerName(env, username)) throw new HttpError(409, "That username is taken.");
       const nn = validNickname(typeof b.displayName === "string" ? b.displayName : "");
       if (!nn.ok) throw bad(nn.error);
       const displayName = nn.value;
@@ -452,6 +520,7 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
     if (p === "/api/auth/login" && method === "POST") {
       await rateLimit(env, req, "login", 15, 900);
       const b = await readJson(req);
+      if (isOwnerName(env, typeof b.username === "string" ? b.username : "")) return await ownerLogin(env, req, typeof b.password === "string" ? b.password.slice(0, 200) : "");
       const row = await env.DB.prepare("SELECT id,pw_hash,pw_salt FROM users WHERE username_lc = ?").bind(str(b.username, 20, "Username").toLowerCase()).first<{ id: string; pw_hash: string; pw_salt: string }>();
       const password = typeof b.password === "string" ? b.password.slice(0, 200) : "";
       // Always do the same work so timing doesn't reveal whether the username exists.
@@ -459,6 +528,27 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       if (!row || !ok) throw new HttpError(401, "That username and password don't match.");
       const token = await newSession(env, row.id);
       return json({ ok: true }, 200, { "set-cookie": sessionCookie(token, SESSION_MS / 1000) });
+    }
+    // Step 2 of the owner login: the emailed code. Five tries, ten minutes, one use.
+    if (p === "/api/auth/owner/verify" && method === "POST") {
+      if (!ownerReady(env)) throw new HttpError(404, "Not found.");
+      await rateLimit(env, req, "owner-verify", 10, 900);
+      const b = await readJson(req);
+      const ticket = typeof b.ticket === "string" ? b.ticket.slice(0, 80) : "";
+      const code = typeof b.code === "string" ? b.code.replace(/\s+/g, "") : "";
+      const th = await sha256Hex(ticket);
+      const row = await env.DB.prepare("SELECT code_hash,expires_at FROM owner_otp WHERE ticket_hash = ?").bind(th).first<{ code_hash: string; expires_at: number }>();
+      if (!row || row.expires_at < Date.now()) throw new HttpError(401, "That code has expired. Log in again.");
+      const tries = await env.DB.prepare("UPDATE owner_otp SET attempts = attempts + 1 WHERE ticket_hash = ? RETURNING attempts").bind(th).first<{ attempts: number }>();
+      if (!tries || tries.attempts > OWNER_CODE_TRIES) {
+        await env.DB.prepare("DELETE FROM owner_otp WHERE ticket_hash = ?").bind(th).run();
+        throw new HttpError(401, "Too many wrong codes. Log in again.");
+      }
+      if (!/^\d{6}$/.test(code) || !safeEqual(row.code_hash, await hmacHex(env.SESSION_SECRET, `owner-otp:${ticket}:${code}`))) throw new HttpError(401, "That code isn't right.");
+      await env.DB.prepare("DELETE FROM owner_otp WHERE ticket_hash = ?").bind(th).run();
+      await ensureOwnerUser(env);
+      const token = await newSession(env, OWNER_ID, OWNER_SESSION_MS);
+      return json({ ok: true }, 200, { "set-cookie": sessionCookie(token, OWNER_SESSION_MS / 1000) });
     }
     if (p === "/api/auth/recover" && method === "POST") {
       await rateLimit(env, req, "recover", 8, 3600);
@@ -555,6 +645,7 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
     }
     if (p === "/api/me" && method === "DELETE") {
       const u = need();
+      if (isOwner(env, u)) throw new HttpError(403, "The owner account can't be deleted here.");
       const b = await readJson(req);
       if (b.confirm !== "DELETE") throw bad("Type DELETE to confirm.");
       await env.DB.batch([
@@ -1521,6 +1612,85 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         const page = all.slice(0, N);
         return json({ items: page.map((x) => ({ type: x.type, ...x.item })), next: all.length > N ? page[page.length - 1].time : null });
       }
+    }
+
+    // ----- owner: read and edit any gift (404 for everyone else, so this part of the API doesn't show itself) -----
+    if (p.startsWith("/api/owner/")) {
+      if (!isOwner(env, user)) throw new HttpError(404, "Not found.");
+      await rateLimit(env, req, "owner", 240, 60);
+      const K = env.APP_ENCRYPTION_KEY;
+      type OwnerRow = { id: string; kind: string; design: string; category: string; delivery: string; status: string; created_at: number; title_enc: string; message_enc: string; hint_enc: string; pages_enc: string };
+      type StoredPages = { pages: { t: string; c: number; l?: string; m: unknown[] }[]; cover?: { c: number }; end?: { t: string; x: string; c: number } };
+      const readPages = async (g: OwnerRow): Promise<StoredPages | null> => {
+        if (g.kind !== "ultimate" || !g.pages_enc) return null;
+        try {
+          const raw = JSON.parse(await decrypt(K, g.pages_enc)) as StoredPages["pages"] | StoredPages;
+          return Array.isArray(raw) ? { pages: raw } : raw;
+        } catch { return null; }
+      };
+      const detail = async (g: OwnerRow) => {
+        const sp = await readPages(g);
+        return {
+          id: g.id, kind: g.kind, design: g.design, category: g.category, delivery: g.delivery, status: g.status, createdAt: g.created_at,
+          title: await decrypt(K, g.title_enc), message: await decrypt(K, g.message_enc), hint: await decrypt(K, g.hint_enc),
+          pages: sp ? sp.pages.map((pg) => ({ text: pg.t, files: Array.isArray(pg.m) ? pg.m.length : 0 })) : null,
+          end: sp?.end ? { title: sp.end.t, text: sp.end.x } : null,
+        };
+      };
+      const COLS = "id,kind,design,category,delivery,status,created_at,title_enc,message_enc,hint_enc,pages_enc";
+
+      if (p === "/api/owner/gifts" && method === "GET") {
+        const off = Math.min(5000, Math.max(0, Math.floor(Number(url.searchParams.get("offset")) || 0)));
+        const rows = (await env.DB.prepare(`SELECT ${COLS} FROM gifts ORDER BY created_at DESC, id DESC LIMIT 21 OFFSET ?`).bind(off).all<OwnerRow>()).results;
+        const page = rows.slice(0, 20);
+        const items = await Promise.all(page.map(async (g) => {
+          let title = "", message = "";
+          try { title = await decrypt(K, g.title_enc); message = await decrypt(K, g.message_enc); } catch { /* unreadable: shown blank */ }
+          return { id: g.id, kind: g.kind, design: g.design, category: g.category, delivery: g.delivery, status: g.status, createdAt: g.created_at, title, preview: message.slice(0, 90) };
+        }));
+        return json({ items, next: rows.length > 20 ? off + 20 : null });
+      }
+
+      if ((m = p.match(/^\/api\/owner\/gifts\/(g_[A-Za-z0-9_-]{10,60})$/))) {
+        const g = await env.DB.prepare(`SELECT ${COLS} FROM gifts WHERE id = ?`).bind(m[1]).first<OwnerRow>();
+        if (!g) throw new HttpError(404, "That gift doesn't exist.");
+        if (method === "GET") return json(await detail(g));
+        if (method === "PATCH") {
+          const b = await readJson(req, 65_536);
+          const cur = await detail(g);
+          const ultimate = g.kind === "ultimate";
+          const title = b.title === undefined ? cur.title : str(b.title, 60, "Title");
+          const message = b.message === undefined ? cur.message : str(b.message, 1500, "Message", !ultimate);
+          const hint = b.hint === undefined ? cur.hint : str(b.hint, 120, "Hint");
+          const category = b.category === undefined ? g.category : str(b.category, 40, "Category", true);
+          const design = b.design === undefined ? g.design : str(b.design, 40, "Design", true);
+          if (!CATEGORIES.includes(category)) throw bad("Pick a category.");
+          if (!DESIGNS.includes(design)) throw bad("Pick a gift design.");
+          let pagesEnc = g.pages_enc;
+          if (ultimate && (b.pages !== undefined || b.endTitle !== undefined || b.endText !== undefined)) {
+            const sp = await readPages(g);
+            if (!sp) throw bad("This gift's pages can't be read.");
+            if (b.pages !== undefined) {
+              if (!Array.isArray(b.pages) || b.pages.length !== sp.pages.length) throw bad("Send the text of every page (pages can't be added or removed here).");
+              b.pages.forEach((t: unknown, i: number) => {
+                const text = str(t, MAX_BIG_TEXT, `Page ${i + 1} text`);
+                if (!text && (!Array.isArray(sp.pages[i].m) || sp.pages[i].m.length === 0)) throw bad(`Page ${i + 1} is empty.`);
+                sp.pages[i].t = text;
+              });
+            }
+            if (b.endTitle !== undefined || b.endText !== undefined) {
+              const e = sp.end ?? { t: "", x: "", c: 3 };
+              sp.end = { t: b.endTitle === undefined ? e.t : str(b.endTitle, 60, "Last page title"), x: b.endText === undefined ? e.x : str(b.endText, 200, "Last page words"), c: e.c };
+            }
+            pagesEnc = await encrypt(K, JSON.stringify({ v: 2, pages: sp.pages, cover: sp.cover ?? { c: 0 }, end: sp.end ?? { t: "", x: "", c: 3 } }));
+          }
+          await env.DB.prepare("UPDATE gifts SET title_enc=?, message_enc=?, hint_enc=?, category=?, design=?, pages_enc=? WHERE id=?")
+            .bind(await encrypt(K, title), await encrypt(K, message), await encrypt(K, hint), category, design, pagesEnc, g.id).run();
+          const fresh = await env.DB.prepare(`SELECT ${COLS} FROM gifts WHERE id = ?`).bind(g.id).first<OwnerRow>();
+          return json(await detail(fresh as OwnerRow));
+        }
+      }
+      throw new HttpError(404, "Not found.");
     }
 
     // ----- moderation (optional): set ADMIN_ACCESS_SECRET to enable -----

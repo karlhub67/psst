@@ -8,10 +8,14 @@ per-IP rate limits on login, register, search, claim codes, messages and reports
 Added in migration 0003: keyed-hash social-handle search filter, optional card passwords (salted PBKDF2, server-side attempt
 counting and locking), "Maybe for you" in the inbox, encrypted profile fields, a daily limit on display-name changes.
 
+Owner account (migration 0007, optional): password from a Worker secret, then a 6-digit code emailed to the owner (hashed with a server key,
+10 minutes, 5 tries, one use, rate-limited per IP and overall). The owner's email is a secret and is never sent to the browser. The session
+lasts 12 hours. The owner API answers 404 to everyone else. The owner can read and edit the text of every gift.
+
 Not yet: Turnstile, automatic message deletion, account lockout alerts, an admin UI.
 
 Secrets live only in Cloudflare Worker Secrets (production) or `.dev.vars` (local, git-ignored):
-APP_ENCRYPTION_KEY, SEARCH_HMAC_KEY, SESSION_SECRET, optional ADMIN_ACCESS_SECRET.
+APP_ENCRYPTION_KEY, SEARCH_HMAC_KEY, SESSION_SECRET, optional ADMIN_ACCESS_SECRET, optional OWNER_USERNAME / OWNER_PASSWORD / OWNER_EMAIL / RESEND_API_KEY.
 The server refuses to run if a required secret is missing or shorter than 16 characters.
 
 This is server-side application encryption, not end-to-end encryption: the operator's Worker can decrypt messages
