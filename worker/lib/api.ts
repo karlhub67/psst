@@ -520,6 +520,11 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
     if (p === "/api/auth/login" && method === "POST") {
       await rateLimit(env, req, "login", 15, 900);
       const b = await readJson(req);
+      // The owner's username with a half-finished setup: say which secret is missing instead of a puzzling "don't match".
+      if (!ownerReady(env) && env.OWNER_USERNAME && typeof b.username === "string" && b.username.trim().toLowerCase() === env.OWNER_USERNAME.trim().toLowerCase()) {
+        const missing = [!env.OWNER_PASSWORD || env.OWNER_PASSWORD.length < 10 ? "OWNER_PASSWORD (missing or under 10 characters)" : "", !env.OWNER_EMAIL ? "OWNER_EMAIL" : "", !env.RESEND_API_KEY ? "RESEND_API_KEY" : ""].filter(Boolean);
+        throw new HttpError(503, `Owner login isn't set up on the server yet. Missing: ${missing.join(", ")}.`);
+      }
       if (isOwnerName(env, typeof b.username === "string" ? b.username : "")) return await ownerLogin(env, req, typeof b.password === "string" ? b.password.slice(0, 200) : "");
       const row = await env.DB.prepare("SELECT id,pw_hash,pw_salt FROM users WHERE username_lc = ?").bind(str(b.username, 20, "Username").toLowerCase()).first<{ id: string; pw_hash: string; pw_salt: string }>();
       const password = typeof b.password === "string" ? b.password.slice(0, 200) : "";

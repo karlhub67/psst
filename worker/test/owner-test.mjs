@@ -72,7 +72,9 @@ assert.equal(r.s, 502); assert.equal(sql.prepare("SELECT COUNT(*) AS c FROM owne
 
 // with an owner secret missing the owner login doesn't exist at all
 const off = { ...env, RESEND_API_KEY: "" };
-assert.equal((await call("POST", "/api/auth/login", { username: "itsyocarl67", password: "itsyocarl67" }, "", off)).s, 401);
+r = await call("POST", "/api/auth/login", { username: "itsyocarl67", password: "itsyocarl67" }, "", off);
+assert.equal(r.s, 503); assert.match(r.b.error, /Missing: RESEND_API_KEY\./); assert.ok(!r.b.error.includes("example.test")); // says what is missing, never a value
+assert.equal((await call("POST", "/api/auth/login", { username: "nobodyhere01", password: "itsyocarl67" }, "", off)).s, 401); // other usernames are unaffected
 assert.equal((await call("GET", "/api/owner/gifts", null, owner, off)).s, 404);
 
 // everyone else gets "not found" for the owner pages
