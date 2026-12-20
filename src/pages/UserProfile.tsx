@@ -46,25 +46,25 @@ export default function UserProfile({ username }: { username: string }) {
   const followers = follow?.followers ?? p.followers;
   const links = ([["Facebook", p.links.facebook], ["Instagram", p.links.instagram], ["TikTok", p.links.tiktok]] as [string, string][]).filter(([, v]) => v);
   const stat = (label: string, n: number, onClick?: () => void): ReactNode => {
-    const body = (<><span className="block text-lg font-bold text-blush-700">{n}</span><span className="block text-xs text-ink/60">{label}</span></>);
+    const body = (<><span className="block text-lg font-bold text-blush-700">{n}</span><span className="block text-xs text-ink/70">{label}</span></>);
     return onClick ? <button type="button" onClick={onClick} className="press px-2" aria-label={`${label} ${n}`}>{body}</button> : <div className="px-2">{body}</div>;
   };
 
   return (
     <div className="mx-auto max-w-2xl pb-6">
       <PageBar title="Profile" />
-      <div className="relative h-32 overflow-hidden bg-gradient-to-br from-blush-300 via-blush-100 to-lilac-300 sm:mx-4 sm:mt-4 sm:h-40 sm:rounded-3xl" aria-hidden="true">
+      <div className="relative h-32 overflow-hidden bg-gradient-to-br from-blush-100 via-blush-50 to-lilac-100 sm:mx-4 sm:mt-4 sm:h-40 sm:rounded-3xl" aria-hidden="true">
         <Sparkle className="absolute left-[12%] top-[22%] h-6 w-6 text-white/80" />
-        <Sparkle className="absolute right-[18%] top-[16%] h-8 w-8 text-amber-300" delay={0.6} />
+        <Sparkle className="absolute right-[18%] top-[16%] h-8 w-8 text-blush-300" delay={0.6} />
         <HeartIcon className="absolute bottom-5 right-[10%] h-9 w-9 rotate-12 text-white/60" />
       </div>
       <div className="px-4">
         <div className="relative -mt-12 flex justify-center">
-          <span className="grid h-24 w-24 place-items-center rounded-full bg-gradient-to-br from-blush-500 to-lilac-500 font-display text-4xl text-white shadow-lg ring-4 ring-cream" aria-hidden="true">{p.nickname.slice(0, 1).toUpperCase()}</span>
+          <span className="grid h-24 w-24 place-items-center rounded-full bg-blush-700 font-display text-4xl text-white shadow-lg ring-4 ring-cream" aria-hidden="true">{p.nickname.slice(0, 1).toUpperCase()}</span>
         </div>
         <div className="mt-3 text-center">
           <h1 className="break-words font-display text-3xl">{p.nickname}</h1>
-          <p className="text-sm text-ink/60">@{p.username}{p.followsMe && <span className="ml-2 rounded-full bg-lilac-100 px-2 py-0.5 text-xs font-semibold text-lilac-500">Follows you</span>}</p>
+          <p className="text-sm text-ink/70">@{p.username}{p.followsMe && <span className="ml-2 rounded-full bg-lilac-100 px-2 py-0.5 text-xs font-semibold text-lilac-500">Follows you</span>}</p>
         </div>
 
         <div className="mx-auto mt-4 grid max-w-xs grid-cols-3 divide-x divide-blush-100 text-center">
@@ -90,8 +90,8 @@ export default function UserProfile({ username }: { username: string }) {
             <Card>
               <h2 className="font-display text-xl">About</h2>
               <ul className="mt-3 space-y-3">
-                <li className="flex items-start gap-3"><span className="mt-0.5 text-blush-500"><HeartIcon className="h-5 w-5" /></span><span className="min-w-0"><span className="block text-xs text-ink/60">Hobbies</span>{p.hobbies ? <span className="block break-words text-sm">{p.hobbies}</span> : <span className="block text-sm text-ink/40">Not added</span>}</span></li>
-                <li className="flex items-start gap-3"><span className="mt-0.5 text-blush-500"><LinesIcon className="h-5 w-5" /></span><span className="min-w-0"><span className="block text-xs text-ink/60">Bio</span>{p.bio ? <span className="block break-words text-sm">{p.bio}</span> : <span className="block text-sm text-ink/40">Not added</span>}</span></li>
+                <li className="flex items-start gap-3"><span className="mt-0.5 text-blush-500"><HeartIcon className="h-5 w-5" /></span><span className="min-w-0"><span className="block text-xs text-ink/70">Hobbies</span>{p.hobbies ? <span className="block break-words text-sm">{p.hobbies}</span> : <span className="block text-sm text-ink/50">Not added</span>}</span></li>
+                <li className="flex items-start gap-3"><span className="mt-0.5 text-blush-500"><LinesIcon className="h-5 w-5" /></span><span className="min-w-0"><span className="block text-xs text-ink/70">Bio</span>{p.bio ? <span className="block break-words text-sm">{p.bio}</span> : <span className="block text-sm text-ink/50">Not added</span>}</span></li>
               </ul>
             </Card>
           )}
@@ -102,7 +102,7 @@ export default function UserProfile({ username }: { username: string }) {
                 {links.map(([name, url]) => (
                   <li key={name} className="flex items-start gap-3">
                     <span className="mt-0.5 text-blush-500"><LinkIcon className="h-5 w-5" /></span>
-                    <span className="min-w-0"><span className="block text-xs text-ink/60">{name}</span>
+                    <span className="min-w-0"><span className="block text-xs text-ink/70">{name}</span>
                       <a href={url} target="_blank" rel="noopener noreferrer nofollow" className="block break-all text-sm font-medium text-blush-700 underline">{url}</a></span>
                   </li>
                 ))}

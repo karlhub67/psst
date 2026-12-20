@@ -85,9 +85,9 @@ export default function StoryEditor() {
     return (
       <div className="space-y-3">
         <div className="text-center">
-          <p className="text-xs font-semibold uppercase tracking-wide text-ink/50">Preview</p>
+          <p className="text-xs font-semibold uppercase tracking-wide text-ink/60">Preview</p>
           <h2 className="font-display text-2xl font-bold text-blush-700">{title.trim()}</h2>
-          <p className="text-xs text-ink/60">Swipe or tap the sides to turn the pages</p>
+          <p className="text-xs text-ink/70">Swipe or tap the sides to turn the pages</p>
         </div>
         <div className="mx-auto h-[min(60dvh,32rem)] max-w-sm"><StoryPager pages={texts.map((t) => t.trim())} label="Preview of your story" /></div>
         {err && <p role="alert" className="text-center text-sm font-medium text-red-700">{err}</p>}
@@ -106,10 +106,10 @@ export default function StoryEditor() {
       {pages.map((p, i) => (
         <Card key={p.id} className="space-y-2 !p-4" >
           <div ref={i === pages.length - 1 ? last : undefined} className="flex items-center gap-1">
-            <h3 className="flex-1 text-sm font-bold text-blush-700">Page {i + 1} <span className="font-normal text-ink/50">of {pages.length}</span></h3>
+            <h3 className="flex-1 text-sm font-bold text-blush-700">Page {i + 1} <span className="font-normal text-ink/60">of {pages.length}</span></h3>
             <button type="button" onClick={() => move(i, -1)} disabled={i === 0} aria-label={`Move page ${i + 1} up`} className="press grid h-10 w-10 place-items-center rounded-full text-blush-700 hover:bg-blush-100 disabled:opacity-30"><ArrowUpIcon className="h-5 w-5" /></button>
             <button type="button" onClick={() => move(i, 1)} disabled={i === pages.length - 1} aria-label={`Move page ${i + 1} down`} className="press grid h-10 w-10 place-items-center rounded-full text-blush-700 hover:bg-blush-100 disabled:opacity-30"><ArrowDownIcon className="h-5 w-5" /></button>
-            <button type="button" onClick={() => remove(p.id)} disabled={pages.length === 1} aria-label={`Delete page ${i + 1}`} className="press grid h-10 w-10 place-items-center rounded-full text-ink/50 hover:text-red-700 disabled:opacity-30"><TrashIcon className="h-5 w-5" /></button>
+            <button type="button" onClick={() => remove(p.id)} disabled={pages.length === 1} aria-label={`Delete page ${i + 1}`} className="press grid h-10 w-10 place-items-center rounded-full text-ink/60 hover:text-red-700 disabled:opacity-30"><TrashIcon className="h-5 w-5" /></button>
           </div>
           <TextArea label={`Page ${i + 1} text`} value={p.text} onChange={(e) => setText(p.id, e.target.value)} maxLength={MAX_PAGE} rows={6} placeholder={i === 0 ? "Once upon a time…" : "Keep going…"}
             hint={`${p.text.length}/${MAX_PAGE} characters`} wrapperClass="[&>label]:sr-only" />
@@ -117,7 +117,7 @@ export default function StoryEditor() {
       ))}
       <div className="flex items-center justify-between gap-3">
         <Button variant="outline" onClick={add} disabled={pages.length >= MAX_PAGES}><PlusIcon className="h-5 w-5" />Add page</Button>
-        <span className="text-xs text-ink/60">{pages.length}/{MAX_PAGES} pages</span>
+        <span className="text-xs text-ink/70">{pages.length}/{MAX_PAGES} pages</span>
       </div>
       {err && <p role="alert" className="text-sm font-medium text-red-700">{err}</p>}
       <div className="flex justify-end"><Button onClick={showPreview}>Preview</Button></div>

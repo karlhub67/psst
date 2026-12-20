@@ -6,12 +6,12 @@ import {
 import { Link } from "../lib/router";
 
 const base =
-  "press inline-flex min-h-11 items-center justify-center gap-2 rounded-full px-6 py-2.5 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blush-700 disabled:cursor-not-allowed disabled:opacity-50";
+  "press inline-flex min-h-11 items-center justify-center gap-2 rounded-full px-6 py-2.5 text-sm font-semibold tracking-[.01em] transition duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blush-700 disabled:cursor-not-allowed disabled:opacity-50";
 const variants = {
-  primary: "bg-blush-500 text-white shadow-md shadow-blush-500/30 hover:bg-blush-700",
-  outline: "border-2 border-blush-300 bg-white/70 text-blush-700 hover:bg-blush-100",
+  primary: "bg-blush-700 text-white shadow-md shadow-blush-700/25 hover:-translate-y-px hover:shadow-lg hover:shadow-blush-700/30 hover:brightness-110",
+  outline: "border border-blush-300 bg-white/80 text-blush-700 hover:border-blush-500 hover:bg-blush-100",
   ghost: "text-blush-700 hover:bg-blush-100",
-  danger: "border-2 border-red-300 bg-white text-red-700 hover:bg-red-50",
+  danger: "border border-red-300 bg-white text-red-700 hover:bg-red-50",
 };
 type Variant = keyof typeof variants;
 
@@ -28,8 +28,8 @@ export function ButtonLink({ to, variant = "primary", className = "", children }
 }
 
 const inputCls =
-  "mt-1 block min-h-11 w-full rounded-2xl border-2 border-blush-100 bg-white px-4 py-2 text-base text-ink placeholder:text-ink/40 focus-visible:border-blush-500 focus-visible:outline-none aria-[invalid=true]:border-red-400";
-const labelCls = "block text-sm font-semibold text-ink";
+  "mt-1.5 block min-h-11 w-full rounded-2xl border border-blush-300/70 bg-white px-4 py-2.5 text-base text-ink shadow-[inset_0_1px_2px_rgb(165_46_101/.04)] transition placeholder:text-ink/50 focus-visible:border-blush-500 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-blush-100 aria-[invalid=true]:border-red-400";
+const labelCls = "block text-sm font-semibold text-ink/90";
 
 type FieldProps = { label: string; optional?: boolean; hint?: string; error?: string; wrapperClass?: string };
 
@@ -38,10 +38,10 @@ function FieldShell({ id, label, optional, hint, error, wrapperClass = "", child
     <div className={wrapperClass}>
       <label htmlFor={id} className={labelCls}>
         {label}
-        {optional && <span className="font-normal text-ink/60"> (optional)</span>}
+        {optional && <span className="font-normal text-ink/70"> (optional)</span>}
       </label>
       {children}
-      {hint && <p id={id + "-h"} className="mt-1 text-xs text-ink/60">{hint}</p>}
+      {hint && <p id={id + "-h"} className="mt-1 text-xs text-ink/70">{hint}</p>}
       {error && <p id={id + "-e"} role="alert" className="mt-1 text-xs font-medium text-red-700">{error}</p>}
     </div>
   );
@@ -89,7 +89,7 @@ export function SelectField({ label, optional, hint, error, wrapperClass, childr
 }
 
 export function Card({ className = "", children }: { className?: string; children: ReactNode }) {
-  return <div className={`rounded-3xl border border-blush-100 bg-white/85 p-5 shadow-lg shadow-blush-300/20 sm:p-6 ${className}`}>{children}</div>;
+  return <div className={`rounded-3xl border border-blush-100 bg-white p-5 shadow-card sm:p-6 ${className}`}>{children}</div>;
 }
 
 export function Notice({ tone = "info", children }: { tone?: "info" | "warn"; children: ReactNode }) {
@@ -113,12 +113,18 @@ export function Sparkle({ className = "h-5 w-5", delay = 0 }: { className?: stri
   );
 }
 
+/** The PSST! mark: Dancing Script in deep berry with a small dusty-rose heart. */
 export function Logo({ className = "text-3xl" }: { className?: string }) {
   return (
-    <span className={`inline-flex items-center gap-1 font-display font-bold italic text-blush-700 ${className}`}>
-      Psst!<HeartIcon className="h-[0.5em] w-[0.5em] text-blush-500" />
+    <span className={`inline-flex items-baseline gap-1 font-script font-bold leading-none text-blush-700 ${className}`}>
+      Psst!<HeartIcon className="h-[0.42em] w-[0.42em] translate-y-[-0.1em] text-blush-500" />
     </span>
   );
+}
+
+/** The small uppercase line under the logo. */
+export function Tagline({ className = "" }: { className?: string }) {
+  return <span className={`eyebrow block text-ink/70 ${className}`}>A little space for your thoughts</span>;
 }
 
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
@@ -128,9 +134,9 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   return (
-    <div className="a-fade fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-ink/40 p-4" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-label={title} className="a-pop max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-        <h2 className="font-display text-2xl text-blush-700">{title}</h2>
+    <div className="a-fade fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-ink/35 p-4 backdrop-blur-[2px]" onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-label={title} className="a-pop max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-blush-100 bg-white p-6 shadow-lift" onClick={(e) => e.stopPropagation()}>
+        <h2 className="font-display text-2xl font-semibold text-blush-700">{title}</h2>
         <div className="mt-3 space-y-4 text-sm">{children}</div>
       </div>
     </div>
@@ -143,9 +149,9 @@ export function Toggle({ label, checked, onChange, hint }: { label: string; chec
     <label htmlFor={id} className="flex min-h-11 cursor-pointer items-start justify-between gap-4 py-2">
       <span>
         <span className="block text-sm font-semibold">{label}</span>
-        {hint && <span className="block text-xs text-ink/60">{hint}</span>}
+        {hint && <span className="block text-xs text-ink/70">{hint}</span>}
       </span>
-      <input id={id} type="checkbox" role="switch" checked={checked} onChange={(e) => onChange(e.target.checked)} className="mt-1 h-5 w-5 accent-blush-500" />
+      <input id={id} type="checkbox" role="switch" checked={checked} onChange={(e) => onChange(e.target.checked)} className="mt-1 h-5 w-5 accent-blush-700" />
     </label>
   );
 }

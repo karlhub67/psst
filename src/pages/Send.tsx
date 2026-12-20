@@ -187,8 +187,8 @@ export default function Send({ ultimate = false }: { ultimate?: boolean }) {
         <ol className="mt-5 flex justify-between gap-1" aria-label="Progress">
           {stepNames.map((s, i) => (
             <li key={s} aria-current={i === step ? "step" : undefined} className="flex flex-1 flex-col items-center gap-1 text-center text-xs">
-              <span className={`grid h-8 w-8 place-items-center rounded-full border-2 font-bold ${i <= step ? "border-blush-500 bg-blush-500 text-white" : "border-blush-300 bg-white text-blush-700"}`}>{i + 1}</span>
-              <span className={i === step ? "font-semibold" : "text-ink/60"}>{s}</span>
+              <span className={`grid h-8 w-8 place-items-center rounded-full border-2 font-bold ${i <= step ? "border-blush-700 bg-blush-700 text-white" : "border-blush-300 bg-white text-blush-700"}`}>{i + 1}</span>
+              <span className={i === step ? "font-semibold" : "text-ink/70"}>{s}</span>
             </li>
           ))}
         </ol>
@@ -244,7 +244,7 @@ export default function Send({ ultimate = false }: { ultimate?: boolean }) {
               <h2 className="font-display text-2xl">Send</h2>
               <div className="rounded-2xl bg-blush-50 p-4 text-center">
                 <GiftArt design={f.design} className="mx-auto h-24 w-24" />
-                <p className="text-xs text-ink/60">{designName(f.design)} for <strong>{f.name || "…"}</strong> · {f.category}</p>
+                <p className="text-xs text-ink/70">{designName(f.design)} for <strong>{f.name || "…"}</strong> · {f.category}</p>
                 {f.title && <p className="mt-1 font-display text-lg">{f.title}</p>}
                 {ultimate
                   ? <p className="mt-2 text-sm text-ink/80">{pages.length} pages · {(() => { const n = pages.reduce((c, p) => c + p.media.length, 0); return `${n} ${n === 1 ? "file" : "files"}`; })()}</p>

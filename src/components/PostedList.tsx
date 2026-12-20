@@ -24,12 +24,12 @@ function StoryCard({ s, onDeleted }: { s: Story; onDeleted: (id: string) => void
         <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-lilac-100 text-lilac-500"><BookIcon className="h-6 w-6" /></span>
         <div className="min-w-0 flex-1 leading-tight">
           <h3 className="break-words font-display text-lg font-bold text-blush-700">{cur.title}</h3>
-          <p className="text-xs text-ink/60">Story · {cur.pages.length} {cur.pages.length === 1 ? "page" : "pages"} · {ago(s.time)}{cur.edited && " · Edited"}</p>
+          <p className="text-xs text-ink/70">Story · {cur.pages.length} {cur.pages.length === 1 ? "page" : "pages"} · {ago(s.time)}{cur.edited && " · Edited"}</p>
         </div>
         {s.mine && <OwnerMenu label="Story options" onEdit={() => setModal("edit")} onDelete={() => setModal("delete")} />}
       </div>
       <p className="mt-3 line-clamp-3 whitespace-pre-wrap break-words font-display text-base text-ink/80">{first}</p>
-      <div className="mt-3 flex items-center gap-4 border-t border-blush-100 pt-2 text-sm font-semibold text-ink/60">
+      <div className="mt-3 flex items-center gap-4 border-t border-blush-100 pt-2 text-sm font-semibold text-ink/70">
         <span className="flex items-center gap-1.5"><HeartOutlineIcon className="h-5 w-5" />{s.hearts}</span>
         <span className="flex items-center gap-1.5"><CommentIcon className="h-5 w-5" />{s.comments}</span>
         <Button className="ml-auto min-h-10 px-5 py-1.5" onClick={() => navigate(`/story/${s.id}`)}>Read</Button>

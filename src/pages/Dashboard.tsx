@@ -22,7 +22,7 @@ function Shell({ title, children }: { title: string; children: ReactNode }) {
           <nav aria-label="Dashboard" className="flex gap-1 overflow-x-auto md:flex-col">
             <div className="mb-3 hidden items-center gap-3 md:flex">
               <span className="grid h-11 w-11 place-items-center rounded-full bg-blush-500 font-bold text-white">{me.displayName.slice(0, 1).toUpperCase()}</span>
-              <span><span className="block text-sm font-semibold">{me.displayName}</span><span className="text-xs text-ink/60">@{me.username}</span></span>
+              <span><span className="block text-sm font-semibold">{me.displayName}</span><span className="text-xs text-ink/70">@{me.username}</span></span>
             </div>
             {tabs.map((t) => (
               <Link key={t.to} to={t.to} aria-current={path === t.to ? "page" : undefined}
@@ -72,10 +72,10 @@ function MaybeForYou() {
             <GiftArt design={i.design} className="h-14 w-14 shrink-0" />
             <div className="min-w-0 flex-1">
               <p className="font-semibold">A card might be for you</p>
-              <p className="text-xs text-ink/60">{i.locked ? "It has a password." : "Tap Open to see it."}</p>
+              <p className="text-xs text-ink/70">{i.locked ? "It has a password." : "Tap Open to see it."}</p>
             </div>
             <Button className="min-h-10 px-4 py-1.5" onClick={() => (i.locked ? setPw(i.ref) : navigate(`/gift/${i.ref}`))}>Open</Button>
-            <button type="button" aria-label="Dismiss this card" onClick={() => dismiss(i.key)} className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-ink/60 hover:bg-blush-100"><CloseIcon className="h-5 w-5" /></button>
+            <button type="button" aria-label="Dismiss this card" onClick={() => dismiss(i.key)} className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-ink/70 hover:bg-blush-100"><CloseIcon className="h-5 w-5" /></button>
           </li>
         ))}
       </ul>
@@ -118,7 +118,7 @@ export function Inbox() {
               <p className="font-semibold">{i.title}{i.protected && <LockIcon className="ml-1.5 inline h-4 w-4 align-[-2px] text-blush-700" />}{i.unread && <span className="ml-2 rounded-full bg-blush-500 px-2 py-0.5 text-xs text-white">New</span>}</p>
               <p className="truncate text-sm text-ink/70">{i.preview}</p>
             </div>
-            <span className="text-xs text-ink/60">{ago(i.time)}</span>
+            <span className="text-xs text-ink/70">{ago(i.time)}</span>
           </Card>
         </Link>
       ))}
@@ -143,7 +143,7 @@ export function Sent() {
               <p className="font-semibold">To {s.to}{s.protected && <LockIcon className="ml-1.5 inline h-4 w-4 align-[-2px] text-blush-700" />}</p>
               <p className={`text-sm ${s.locked ? "font-medium text-red-700" : "text-ink/70"}`}>{s.status} · {s.replies} {s.replies === 1 ? "reply" : "replies"} · {s.via}</p>
             </div>
-            <span className="text-xs text-ink/60">{ago(s.time)}</span>
+            <span className="text-xs text-ink/70">{ago(s.time)}</span>
           </Card>
         </Link>
       ))}

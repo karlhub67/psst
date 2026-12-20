@@ -12,7 +12,7 @@ export function LetterPaper({ data, preview = false, className = "" }: { data: L
       style={{ aspectRatio: "560 / 741", containerType: "inline-size", background: "url(/art/letter.webp) center / 100% 100% no-repeat, #fcf7ea" }}>
       <div className="absolute flex flex-col items-center text-center" style={{ inset: "12% 13% 11% 13%" }}>
         <HeartIcon className="h-[6cqw] w-[6cqw] shrink-0 text-blush-500" />
-        <p className="mt-[1.5cqw] shrink-0 uppercase tracking-[.3em] text-ink/50" style={{ fontSize: "3cqw" }}>{data.category}</p>
+        <p className="mt-[1.5cqw] shrink-0 uppercase tracking-[.3em] text-ink/60" style={{ fontSize: "3cqw" }}>{data.category}</p>
         {data.title.trim() && <h2 className="mt-[2cqw] shrink-0 font-display italic leading-tight text-blush-700" style={{ fontSize: "7.5cqw" }}>{data.title}</h2>}
         <div className="mt-[2.5cqw] flex shrink-0 items-center gap-[2cqw] text-blush-300" aria-hidden="true">
           <span className="h-px w-[12cqw] bg-current" /><span style={{ fontSize: "3.4cqw" }}>♥</span><span className="h-px w-[12cqw] bg-current" />

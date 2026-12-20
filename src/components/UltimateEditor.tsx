@@ -4,7 +4,7 @@ import { DEFAULT_END_TEXT, DEFAULT_END_TITLE, MAX_COVER_TEXT, MAX_COVER_TITLE, M
 import { delBlob, putBlob } from "../lib/draftMedia";
 import { ArrowDownIcon, ArrowUpIcon, CloseIcon, ImageIcon, MicIcon, MusicIcon, PlusIcon, StopIcon, TrashIcon, VideoIcon } from "./icons";
 
-const fieldCls = "mt-1 block w-full rounded-2xl border-2 border-blush-100 bg-white px-4 py-2 text-base text-ink placeholder:text-ink/40 focus-visible:border-blush-500 focus-visible:outline-none";
+const fieldCls = "mt-1 block w-full rounded-2xl border-2 border-blush-100 bg-white px-4 py-2 text-base text-ink placeholder:text-ink/50 focus-visible:border-blush-500 focus-visible:outline-none";
 
 import { Button } from "./ui";
 
@@ -21,10 +21,10 @@ function Chip({ m, onRemove }: { m: DraftMedia; onRemove: () => void }) {
         <span className="block truncate font-semibold">{m.name}</span>
         {m.error ? <span role="alert" className="block text-red-700">{m.error}</span>
           : busy ? <span className="block text-ink/70">Uploading… {Math.round(m.progress * 100)}%</span>
-          : <span className="block text-ink/60">{mb(m.size)} MB · ready</span>}
+          : <span className="block text-ink/70">{mb(m.size)} MB · ready</span>}
         {busy && <span className="mt-1 block h-1 overflow-hidden rounded-full bg-blush-100"><span className="block h-full bg-blush-500 transition-[width]" style={{ width: `${m.progress * 100}%` }} /></span>}
       </span>
-      <button type="button" onClick={onRemove} aria-label={`Remove ${m.name}`} className="absolute right-1 top-1 grid h-7 w-7 place-items-center rounded-full text-ink/60 hover:bg-white"><CloseIcon className="h-4 w-4" /></button>
+      <button type="button" onClick={onRemove} aria-label={`Remove ${m.name}`} className="absolute right-1 top-1 grid h-7 w-7 place-items-center rounded-full text-ink/70 hover:bg-white"><CloseIcon className="h-4 w-4" /></button>
     </li>
   );
 }
@@ -137,10 +137,10 @@ export default function UltimateEditor({ pages, setPages, cover, setCover, end, 
       {(error || note) && <p role="alert" className="rounded-2xl bg-red-50 px-3 py-2 text-sm font-medium text-red-700">{note || error}</p>}
 
       <section className="rounded-3xl border-2 border-blush-200 bg-blush-50/60 p-3" aria-label="First page">
-        <h3 className="font-display text-lg text-blush-700">First page <span className="text-sm font-normal text-ink/60">(the cover note)</span></h3>
+        <h3 className="font-display text-lg text-blush-700">First page <span className="text-sm font-normal text-ink/70">(the cover note)</span></h3>
         <label className="mt-2 block text-sm font-semibold" htmlFor="cover-title">Title</label>
         <input id="cover-title" value={cover.title} onChange={(e) => setCover({ ...cover, title: e.target.value })} maxLength={MAX_COVER_TITLE} autoComplete="off" placeholder="e.g. Happy birthday, Maria" className={fieldCls} />
-        <label className="mt-2 block text-sm font-semibold" htmlFor="cover-text">Words <span className="font-normal text-ink/60">(optional)</span></label>
+        <label className="mt-2 block text-sm font-semibold" htmlFor="cover-text">Words <span className="font-normal text-ink/70">(optional)</span></label>
         <textarea id="cover-text" value={cover.text} onChange={(e) => setCover({ ...cover, text: e.target.value })} maxLength={MAX_COVER_TEXT} rows={2} placeholder="A short hello under the title" className={`${fieldCls} resize-none`} />
       </section>
 
@@ -156,10 +156,10 @@ export default function UltimateEditor({ pages, setPages, cover, setCover, end, 
                 <button type="button" onClick={() => removePage(p)} disabled={pages.length <= 2} aria-label={`Delete page ${i + 1}`} className="grid h-9 w-9 place-items-center rounded-full text-red-700 hover:bg-red-50 disabled:opacity-30"><TrashIcon className="h-5 w-5" /></button>
               </div>
             </div>
-            <label className="mt-2 block text-sm font-semibold" htmlFor={`pt-${p.key}`}>Words <span className="font-normal text-ink/60">(optional if the page has a file)</span></label>
+            <label className="mt-2 block text-sm font-semibold" htmlFor={`pt-${p.key}`}>Words <span className="font-normal text-ink/70">(optional if the page has a file)</span></label>
             <textarea id={`pt-${p.key}`} value={p.text} onChange={(e) => patchPage(p.key, { text: e.target.value })} maxLength={MAX_PAGE_TEXT + 100} rows={3}
-              placeholder="Write something for this page…" className="mt-1 block w-full rounded-2xl border-2 border-blush-100 bg-white px-4 py-2 text-base text-ink placeholder:text-ink/40 focus-visible:border-blush-500 focus-visible:outline-none" />
-            <p className={`mt-1 text-right text-xs ${p.text.length > MAX_PAGE_TEXT ? "font-semibold text-red-700" : "text-ink/60"}`}>{p.text.length}/{MAX_PAGE_TEXT}</p>
+              placeholder="Write something for this page…" className="mt-1 block w-full rounded-2xl border-2 border-blush-100 bg-white px-4 py-2 text-base text-ink placeholder:text-ink/50 focus-visible:border-blush-500 focus-visible:outline-none" />
+            <p className={`mt-1 text-right text-xs ${p.text.length > MAX_PAGE_TEXT ? "font-semibold text-red-700" : "text-ink/70"}`}>{p.text.length}/{MAX_PAGE_TEXT}</p>
 
             {p.media.length > 0 && <ul className="mt-2 space-y-2">{p.media.map((m) => <Chip key={m.key} m={m} onRemove={() => removeMedia(p.key, m)} />)}</ul>}
 
@@ -179,7 +179,7 @@ export default function UltimateEditor({ pages, setPages, cover, setCover, end, 
       <Button variant="outline" className="w-full" disabled={pages.length >= MAX_PAGES} onClick={() => setPages((ps) => [...ps, newPage(ps.length)])}><PlusIcon className="h-5 w-5" />Add a page ({pages.length}/{MAX_PAGES})</Button>
 
       <section className="rounded-3xl border-2 border-blush-200 bg-blush-50/60 p-3" aria-label="Last page">
-        <h3 className="font-display text-lg text-blush-700">Last page <span className="text-sm font-normal text-ink/60">(the ending)</span></h3>
+        <h3 className="font-display text-lg text-blush-700">Last page <span className="text-sm font-normal text-ink/70">(the ending)</span></h3>
         <label className="mt-2 block text-sm font-semibold" htmlFor="end-title">Title</label>
         <input id="end-title" value={end.title} onChange={(e) => setEnd({ ...end, title: e.target.value })} maxLength={MAX_END_TITLE} autoComplete="off" placeholder={DEFAULT_END_TITLE} className={fieldCls} />
         <label className="mt-2 block text-sm font-semibold" htmlFor="end-text">Words</label>

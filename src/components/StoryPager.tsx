@@ -44,7 +44,7 @@ function PageSheet({ text, n, total, className = "" }: { text: string; n: number
       <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:none] [touch-action:pan-y] [&::-webkit-scrollbar]:hidden">
         <p className={`whitespace-pre-wrap break-words font-display text-ink ${size}`}>{text}</p>
       </div>
-      <p className="mt-2 shrink-0 text-center text-xs font-semibold tracking-wide text-ink/50" aria-label={`Page ${n} of ${total}`}>{n}/{total}</p>
+      <p className="mt-2 shrink-0 text-center text-xs font-semibold tracking-wide text-ink/60" aria-label={`Page ${n} of ${total}`}>{n}/{total}</p>
     </div>
   );
 }

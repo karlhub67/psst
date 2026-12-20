@@ -148,7 +148,7 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
       <p role="note" className="mx-auto max-w-xs rounded-2xl border border-blush-300 bg-white/70 px-4 py-3 text-center text-sm text-ink/80">This is your own gift, so replying is turned off. Send the link to the person it's for.</p>
     ) : (
     <div className="flex justify-center gap-3">
-      <button type="button" onClick={() => tap("reply")} aria-label="Reply" className="press grid h-14 w-14 place-items-center rounded-full bg-blush-500 text-white shadow-lg shadow-blush-500/30"><ChatIcon className="h-7 w-7" /></button>
+      <button type="button" onClick={() => tap("reply")} aria-label="Reply" className="press grid h-14 w-14 place-items-center rounded-full bg-blush-700 text-white shadow-lg shadow-blush-700/25"><ChatIcon className="h-7 w-7" /></button>
       <button type="button" onClick={() => tap("guess")} aria-expanded={panel === "guess"} aria-label="Guess who" className="press grid h-14 w-14 place-items-center rounded-full border-2 border-blush-300 bg-white text-2xl font-bold text-blush-700">?</button>
       <button type="button" onClick={() => tap("react")} aria-expanded={panel === "react"} aria-label="React" className="press grid h-14 w-14 place-items-center rounded-full border-2 border-blush-300 bg-white text-blush-700"><SmileIcon className="h-7 w-7" /></button>
     </div>
@@ -247,18 +247,18 @@ function PasswordScreen({ base, design, password, attemptsLeft, onUnlocked, onLo
       <h1 className="mt-3 inline-flex items-center gap-2 font-display text-3xl text-blush-700"><LockIcon className="h-7 w-7" /> Enter password</h1>
       <Card className="mt-5 space-y-4 text-left">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-ink/60">Type</p>
+          <p className="text-xs font-semibold uppercase tracking-wide text-ink/70">Type</p>
           <p className="text-lg font-semibold">{password.type}</p>
         </div>
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-ink/60">Hint</p>
+          <p className="text-xs font-semibold uppercase tracking-wide text-ink/70">Hint</p>
           <p className="rounded-2xl bg-lilac-100 px-4 py-2 text-sm">{password.hint}</p>
         </div>
         <form onSubmit={submit} className="space-y-3" noValidate>
           <TextField label="Answer" name="gift_unlock_answer" value={answer} onChange={(e) => setAnswer(e.target.value)} error={err} autoComplete="new-password" maxLength={80} />
           <Button type="submit" disabled={busy || !answer.trim()} className="w-full">{busy ? "…" : "Open"}</Button>
         </form>
-        <p className="text-center text-xs text-ink/60">{left} {left === 1 ? "try" : "tries"} left</p>
+        <p className="text-center text-xs text-ink/70">{left} {left === 1 ? "try" : "tries"} left</p>
       </Card>
     </div>
   );

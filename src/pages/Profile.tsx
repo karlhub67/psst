@@ -30,11 +30,11 @@ function View({ me }: { me: Me }) {
   return (
     <div className="mx-auto max-w-2xl pb-6">
       {/* cover banner */}
-      <div className="relative h-36 overflow-hidden bg-gradient-to-br from-blush-300 via-blush-100 to-lilac-300 sm:mx-4 sm:mt-4 sm:h-48 sm:rounded-3xl" aria-hidden="true">
+      <div className="relative h-36 overflow-hidden bg-gradient-to-br from-blush-100 via-blush-50 to-lilac-100 sm:mx-4 sm:mt-4 sm:h-48 sm:rounded-3xl" aria-hidden="true">
         {me.cover ? <img src={me.cover} alt="" className="absolute inset-0 h-full w-full object-cover" /> : (
           <>
             <Sparkle className="absolute left-[12%] top-[22%] h-6 w-6 text-white/80" />
-            <Sparkle className="absolute right-[18%] top-[16%] h-8 w-8 text-amber-300" delay={0.6} />
+            <Sparkle className="absolute right-[18%] top-[16%] h-8 w-8 text-blush-300" delay={0.6} />
             <Sparkle className="absolute bottom-[26%] left-[44%] h-5 w-5 text-lilac-500/60" delay={1.1} />
             <HeartIcon className="absolute bottom-6 right-[10%] h-9 w-9 rotate-12 text-white/60" />
             <HeartIcon className="absolute left-[30%] top-8 h-5 w-5 -rotate-12 text-blush-500/50" />
@@ -49,7 +49,7 @@ function View({ me }: { me: Me }) {
             {me.avatar ? (
               <img src={me.avatar} alt="" className="h-28 w-28 rounded-full object-cover shadow-lg ring-4 ring-cream" />
             ) : (
-              <span className="grid h-28 w-28 place-items-center rounded-full bg-gradient-to-br from-blush-500 to-lilac-500 font-display text-5xl text-white shadow-lg ring-4 ring-cream" aria-hidden="true">
+              <span className="grid h-28 w-28 place-items-center rounded-full bg-blush-700 font-display text-5xl text-white shadow-lg ring-4 ring-cream" aria-hidden="true">
                 {me.displayName.slice(0, 1).toUpperCase()}
               </span>
             )}
@@ -61,18 +61,18 @@ function View({ me }: { me: Me }) {
         </div>
         <div className="mt-3 text-center">
           <h1 className="font-display text-3xl">{me.displayName}</h1>
-          <p className="text-sm text-ink/60">@{me.username}</p>
+          <p className="text-sm text-ink/70">@{me.username}</p>
         </div>
 
         {/* stats: Following, Followers, and a third number that flickers between Send and Stories */}
         <div className="mx-auto mt-4 grid max-w-xs grid-cols-3 divide-x divide-blush-100 text-center">
           <button type="button" onClick={() => setList("following")} className="press px-2" aria-label={`Following ${num(stats.data?.following)}. See who you follow`}>
             <span className="block text-lg font-bold text-blush-700">{num(stats.data?.following)}</span>
-            <span className="block text-xs text-ink/60">Following</span>
+            <span className="block text-xs text-ink/70">Following</span>
           </button>
           <button type="button" onClick={() => setList("followers")} className="press px-2" aria-label={`Followers ${num(stats.data?.followers)}. See your followers`}>
             <span className="block text-lg font-bold text-blush-700">{num(stats.data?.followers)}</span>
-            <span className="block text-xs text-ink/60">Followers</span>
+            <span className="block text-xs text-ink/70">Followers</span>
           </button>
           <FlickerStat sent={stats.data?.sent} stories={stats.data?.stories} />
         </div>
@@ -83,7 +83,7 @@ function View({ me }: { me: Me }) {
           <ButtonLink to="/send?m=gift" variant="outline" className="flex-1">Send a secret</ButtonLink>
           <Link to="/settings" aria-label="Settings" className="press grid h-11 w-11 shrink-0 place-items-center rounded-full border-2 border-blush-300 bg-white/70 text-blush-700 hover:bg-blush-100"><GearIcon className="h-5 w-5" /></Link>
         </div>
-        <p className="mt-3 flex items-center justify-center gap-1.5 text-xs text-ink/60"><LockIcon className="h-3.5 w-3.5" /> People can see your nickname, bio and hobbies, and your social links if they are on. Gender and photos stay private.</p>
+        <p className="mt-3 flex items-center justify-center gap-1.5 text-xs text-ink/70"><LockIcon className="h-3.5 w-3.5" /> People can see your nickname, bio and hobbies, and your social links if they are on. Gender and photos stay private.</p>
 
         {/* tabs */}
         <div role="tablist" aria-label="Profile sections" className="mt-5 flex gap-1 overflow-x-auto">
@@ -122,7 +122,7 @@ function FlickerStat({ sent, stories }: { sent?: number; stories?: number }) {
     <button type="button" onClick={() => setShowStories((v) => !v)} className="press px-2" aria-label={`Send ${sent ?? 0}, Stories ${stories ?? 0}. Tap to switch`}>
       <span key={showStories ? "s" : "t"} className="a-fade block">
         <span className="block text-lg font-bold text-blush-700">{n === undefined ? "–" : n}</span>
-        <span className="block text-xs text-ink/60">{showStories ? "Stories" : "Send"}</span>
+        <span className="block text-xs text-ink/70">{showStories ? "Stories" : "Send"}</span>
       </span>
     </button>
   );
@@ -149,8 +149,8 @@ function Glance({ me, onEdit }: { me: Me; onEdit: () => void }) {
           <li key={r.label} className="flex items-start gap-3">
             <span className="mt-0.5 text-blush-500">{r.icon}</span>
             <span className="min-w-0">
-              <span className="block text-xs text-ink/60">{r.label}</span>
-              {r.value ? <span className="block break-words text-sm">{r.value}</span> : <span className="block text-sm text-ink/40">Not added yet</span>}
+              <span className="block text-xs text-ink/70">{r.label}</span>
+              {r.value ? <span className="block break-words text-sm">{r.value}</span> : <span className="block text-sm text-ink/50">Not added yet</span>}
             </span>
           </li>
         ))}
@@ -167,7 +167,7 @@ function LinkCard({ links }: { links: string[][] }) {
         {links.map(([name, url]) => (
           <li key={name} className="flex items-start gap-3">
             <span className="mt-0.5 text-blush-500"><LinkIcon className="h-5 w-5" /></span>
-            <span className="min-w-0"><span className="block text-xs text-ink/60">{name}</span><span className="block break-all text-sm">{url}</span></span>
+            <span className="min-w-0"><span className="block text-xs text-ink/70">{name}</span><span className="block break-all text-sm">{url}</span></span>
           </li>
         ))}
       </ul>
@@ -189,7 +189,7 @@ function GiftList({ path, empty, open, line }: { path: string; empty: string; op
             <Card className="flex items-center gap-3 hover:border-blush-300">
               <GiftArt design={i.design} className="h-12 w-12 shrink-0" />
               <span className="min-w-0 flex-1 truncate font-medium">{line(i)}</span>
-              <span className="text-xs text-ink/60">{ago(i.time)}</span>
+              <span className="text-xs text-ink/70">{ago(i.time)}</span>
             </Card>
           </Link>
         </li>
@@ -223,9 +223,9 @@ function PhotoModal({ me, onClose }: { me: Me; onClose: () => void }) {
       <p className="font-semibold">{title}</p>
       {kind === "avatar" ? (
         src ? <img src={src} alt="" className="mx-auto h-24 w-24 rounded-full object-cover" />
-          : <span className="mx-auto grid h-24 w-24 place-items-center rounded-full bg-gradient-to-br from-blush-500 to-lilac-500 font-display text-4xl text-white" aria-hidden="true">{me.displayName.slice(0, 1).toUpperCase()}</span>
+          : <span className="mx-auto grid h-24 w-24 place-items-center rounded-full bg-blush-700 font-display text-4xl text-white" aria-hidden="true">{me.displayName.slice(0, 1).toUpperCase()}</span>
       ) : (
-        src ? <img src={src} alt="" className="h-24 w-full rounded-2xl object-cover" /> : <span className="block h-24 w-full rounded-2xl bg-gradient-to-br from-blush-300 via-blush-100 to-lilac-300" aria-hidden="true" />
+        src ? <img src={src} alt="" className="h-24 w-full rounded-2xl object-cover" /> : <span className="block h-24 w-full rounded-2xl bg-gradient-to-br from-blush-100 via-blush-50 to-lilac-100" aria-hidden="true" />
       )}
       <div className="flex flex-wrap justify-center gap-2">
         <label className={`press inline-flex min-h-11 cursor-pointer items-center justify-center rounded-full border-2 border-blush-300 bg-white/70 px-5 text-sm font-semibold text-blush-700 hover:bg-blush-100 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-blush-700 ${busy ? "pointer-events-none opacity-50" : ""}`}>
@@ -240,7 +240,7 @@ function PhotoModal({ me, onClose }: { me: Me; onClose: () => void }) {
     <Modal title="Profile photos" onClose={onClose}>
       {row("avatar", "Profile photo", me.avatar)}
       {row("cover", "Cover photo", me.cover)}
-      <p className="flex items-start gap-1.5 text-xs text-ink/60"><LockIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" /> Pick a photo from your gallery. Only you can see your profile and photos.</p>
+      <p className="flex items-start gap-1.5 text-xs text-ink/70"><LockIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" /> Pick a photo from your gallery. Only you can see your profile and photos.</p>
       {err && <p role="alert" className="text-sm font-medium text-red-700">{err}</p>}
       <Button onClick={onClose}>Done</Button>
     </Modal>

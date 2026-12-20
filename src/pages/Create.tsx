@@ -9,10 +9,10 @@ import Send from "./Send";
 
 function Choice({ to, icon, title, text, badge }: { to: string; icon: ReactNode; title: string; text: string; badge?: string }) {
   return (
-    <button type="button" onClick={() => navigate(to)} className="press flex w-full items-center gap-4 rounded-3xl border-2 border-blush-100 bg-white/90 p-4 text-left shadow-sm hover:border-blush-300">
-      <span className="grid h-14 w-14 shrink-0 place-items-center rounded-2xl bg-blush-100 text-blush-700">{icon}</span>
+    <button type="button" onClick={() => navigate(to)} className="press group flex w-full items-center gap-4 rounded-3xl border border-blush-100 bg-white p-4 text-left shadow-card transition duration-300 hover:-translate-y-0.5 hover:border-blush-300 hover:shadow-lift">
+      <span className="grid h-14 w-14 shrink-0 place-items-center rounded-2xl bg-blush-100 text-blush-700 transition-colors group-hover:bg-lilac-100">{icon}</span>
       <span className="min-w-0 flex-1">
-        <span className="block font-display text-xl text-blush-700">{title}</span>
+        <span className="block font-display text-xl font-semibold text-blush-700">{title}</span>
         <span className="block text-sm text-ink/70">{text}</span>
         {badge && <span className="mt-1 inline-block rounded-full bg-lilac-100 px-2 py-0.5 text-xs font-semibold text-lilac-500">{badge}</span>}
       </span>
@@ -52,8 +52,8 @@ export default function Create() {
 
   return (
     <div className="mx-auto max-w-xl px-4 py-6">
-      <h1 className="font-display text-3xl text-blush-700">Create</h1>
-      <p className="mt-1 text-sm text-ink/70">What would you like to make?</p>
+      <h1 className="font-display text-3xl font-semibold text-blush-700">Create</h1>
+      <p className="mt-1 font-script text-xl text-ink/70">What would you like to make?</p>
       <div className="mt-4 space-y-3">
         <Choice to="/send?m=gift" icon={<GiftIcon className="h-7 w-7" />} title="Confession / Gift" text="Send a secret card or gift, with an optional song." badge={loadDraft() ? "Draft in progress" : undefined} />
         <Choice to="/send?m=ultimate" icon={<GiftIcon className="h-7 w-7" />} title="Ultimate Gift" text="Photos, videos and voice notes that come out of the gift box one by one. 2 or more pages." badge={loadDraft("ultimate") ? "Draft in progress" : "New"} />

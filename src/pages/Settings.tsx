@@ -87,7 +87,7 @@ export default function Settings() {
         <>
           <Section title="Privacy">
             <Toggle label="Hide my social links from everyone" checked={!me.showLinks} onChange={toggleLinks} />
-            <p className="mt-2 text-xs text-ink/60">You can delete your messages yourself.</p>
+            <p className="mt-2 text-xs text-ink/70">You can delete your messages yourself.</p>
           </Section>
           <Section title="Account recovery">
             <p className="text-sm text-ink/70">Your backup if you lose your password.</p>

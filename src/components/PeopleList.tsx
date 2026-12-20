@@ -79,7 +79,7 @@ export default function PeopleResults({ q }: { q: string }) {
             <Avatar seed={p.username} className="h-12 w-12" />
             <span className="min-w-0 leading-tight">
               <span className="block truncate font-semibold">{p.nickname}</span>
-              <span className="block truncate text-xs text-ink/60">@{p.username} · {p.followers} {p.followers === 1 ? "follower" : "followers"}</span>
+              <span className="block truncate text-xs text-ink/70">@{p.username} · {p.followers} {p.followers === 1 ? "follower" : "followers"}</span>
             </span>
           </button>
           {p.isMe ? <span className="rounded-full bg-lilac-100 px-3 py-1 text-xs font-semibold text-lilac-500">You</span>
@@ -113,14 +113,14 @@ export function FollowListModal({ username, kind, onClose }: { username: string;
   };
   return (
     <Modal title={kind === "followers" ? "Followers" : "Following"} onClose={onClose}>
-      {items === null && <p className="text-ink/60">…</p>}
+      {items === null && <p className="text-ink/70">…</p>}
       {items && items.length === 0 && !err && <p className="text-ink/70">{kind === "followers" ? "No followers yet." : "Not following anyone yet."}</p>}
       <ul className="space-y-1">
         {items?.map((p) => (
           <li key={p.username}>
             <button type="button" onClick={() => { onClose(); openProfile(p.username, me?.username); }} className="press flex w-full items-center gap-3 rounded-2xl p-2 text-left hover:bg-blush-50">
               <Avatar seed={p.username} className="h-10 w-10" />
-              <span className="min-w-0 leading-tight"><span className="block truncate font-semibold">{p.nickname}</span><span className="block truncate text-xs text-ink/60">@{p.username}</span></span>
+              <span className="min-w-0 leading-tight"><span className="block truncate font-semibold">{p.nickname}</span><span className="block truncate text-xs text-ink/70">@{p.username}</span></span>
             </button>
           </li>
         ))}

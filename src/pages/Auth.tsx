@@ -131,7 +131,7 @@ function Register() {
         <TextField label="Nickname" value={f.displayName} onChange={(e) => set("displayName", e.target.value)} error={errs.displayName} maxLength={20} hint="8-20 characters" />
         <TextField label="Password" type="password" value={f.password} onChange={(e) => set("password", e.target.value)} error={errs.password} autoComplete="new-password" hint="10+ characters" />
         <fieldset className="space-y-3 rounded-2xl border border-blush-100 p-4">
-          <legend className="px-1 text-sm font-semibold">Social profiles <span className="font-normal text-ink/60">(optional)</span></legend>
+          <legend className="px-1 text-sm font-semibold">Social profiles <span className="font-normal text-ink/70">(optional)</span></legend>
                     <TextField label="Facebook profile URL" optional value={f.facebook} onChange={(e) => set("facebook", e.target.value)} error={errs.facebook} inputMode="url" placeholder="https://facebook.com/…" />
           <TextField label="Instagram profile URL" optional value={f.instagram} onChange={(e) => set("instagram", e.target.value)} error={errs.instagram} inputMode="url" placeholder="https://instagram.com/…" />
           <TextField label="TikTok profile URL" optional value={f.tiktok} onChange={(e) => set("tiktok", e.target.value)} error={errs.tiktok} inputMode="url" placeholder="https://tiktok.com/@…" />

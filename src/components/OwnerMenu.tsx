@@ -17,7 +17,7 @@ export default function OwnerMenu({ label, onEdit, onDelete }: { label: string; 
   return (
     <div ref={box} className="relative shrink-0" data-noswipe>
       <button type="button" onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open} aria-label={label}
-        className="press grid h-10 w-10 place-items-center rounded-full text-ink/50 hover:bg-blush-100 hover:text-blush-700"><DotsIcon className="h-5 w-5" /></button>
+        className="press grid h-10 w-10 place-items-center rounded-full text-ink/60 hover:bg-blush-100 hover:text-blush-700"><DotsIcon className="h-5 w-5" /></button>
       {open && (
         <div role="menu" className="a-pop absolute right-0 top-11 z-30 w-36 overflow-hidden rounded-2xl border border-blush-100 bg-white py-1 shadow-xl">
           <button type="button" role="menuitem" className={`${item} text-ink`} onClick={() => { setOpen(false); onEdit(); }}><PencilIcon className="h-4 w-4" />Edit</button>

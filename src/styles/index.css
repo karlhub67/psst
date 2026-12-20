@@ -1,28 +1,41 @@
 @import "tailwindcss";
+/* Fonts: Dancing Script for the PSST! brand and expressive touches, Playfair Display for headings, DM Sans for the interface and body text.
+   Only the latin files load for English text. Kaushan Script is only used for the handwriting on the 3D gift's letters. */
+@import "@fontsource-variable/dancing-script/wght.css";
+@import "@fontsource-variable/playfair-display/wght.css";
+@import "@fontsource-variable/playfair-display/wght-italic.css";
+@import "@fontsource-variable/dm-sans/wght.css";
 @import "@fontsource/kaushan-script/latin-400.css";
 @import "@fontsource/kaushan-script/latin-ext-400.css";
 
+/* Soft Romantic Minimalist.  Warm ivory #FFF9F2 (cream) · blush pink #F7E5EF (blush-100) · dusty rose #C36A8D (blush-500) ·
+   deep berry #A52E65 (blush-700) · soft lavender #EEE7F7 (lilac-100) · dark charcoal #39333A (ink).
+   Dusty rose is for icons and accents; deep berry carries text and filled buttons (it passes contrast on white and ivory). */
 @theme {
-  --color-blush-50: #fff5f9;
-  --color-blush-100: #fde7f0;
-  --color-blush-300: #f7b2cd;
-  --color-blush-500: #d94f8d;
-  --color-blush-700: #a52d68;
-  --color-lilac-100: #efe7fb;
-  --color-lilac-300: #cdb7f0;
-  --color-lilac-500: #7f5fc4;
-  --color-cream: #fffaf3;
-  --color-ink: #3b2a3f;
-  /* One brush-script font for the whole site, letters included. */
-  --font-sans: "Kaushan Script", "Segoe Script", "Bradley Hand", "Brush Script MT", cursive;
-  --font-display: "Kaushan Script", "Segoe Script", "Bradley Hand", "Brush Script MT", cursive;
-  --font-script: "Kaushan Script", "Segoe Script", "Bradley Hand", "Brush Script MT", cursive;
+  --color-blush-50: #fdf6fa;
+  --color-blush-100: #f7e5ef;
+  --color-blush-300: #e6bad0;
+  --color-blush-500: #c36a8d;
+  --color-blush-700: #a52e65;
+  --color-lilac-100: #eee7f7;
+  --color-lilac-300: #d3c5ea;
+  --color-lilac-500: #7b5ec0;
+  --color-cream: #fff9f2;
+  --color-ink: #39333a;
+  --font-sans: "DM Sans Variable", "DM Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Playfair Display Variable", "Playfair Display", ui-serif, Georgia, "Times New Roman", serif;
+  --font-script: "Dancing Script Variable", "Dancing Script", "Segoe Script", "Bradley Hand", cursive;
+  --shadow-card: 0 1px 2px rgb(165 46 101 / .05), 0 10px 28px -14px rgb(165 46 101 / .18);
+  --shadow-lift: 0 2px 4px rgb(165 46 101 / .06), 0 16px 34px -14px rgb(165 46 101 / .26);
 }
 
-html { font-synthesis: none; background: var(--color-cream); color: var(--color-ink); font-family: var(--font-sans); scroll-behavior: smooth; }
+html { font-synthesis: none; background: var(--color-cream); color: var(--color-ink); font-family: var(--font-sans); scroll-behavior: smooth; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
 body { min-height: 100dvh; background:
-  radial-gradient(60rem 30rem at 10% -5%, #fde7f0 0%, transparent 60%),
-  radial-gradient(50rem 30rem at 100% 0%, #efe7fb 0%, transparent 60%), var(--color-cream); }
+  radial-gradient(52rem 26rem at 6% -8%, rgb(247 229 239 / .85) 0%, transparent 62%),
+  radial-gradient(44rem 26rem at 100% -4%, rgb(238 231 247 / .7) 0%, transparent 62%), var(--color-cream); }
+::selection { background: var(--color-blush-100); color: var(--color-blush-700); }
+/* A small uppercase line, used under the logo and for quiet labels. */
+.eyebrow { font-size: .625rem; font-weight: 500; letter-spacing: .16em; text-transform: uppercase; }
 
 @keyframes float { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-10px) } }
 @keyframes twinkle { 0%,100% { opacity: .35; transform: scale(.8) } 50% { opacity: 1; transform: scale(1.15) } }

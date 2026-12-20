@@ -13,7 +13,7 @@ function Media({ refId, m }: { refId: string; m: ViewMedia }) {
     loadMedia(refId, m).then((u) => { if (!off) setUrl(u); }).catch(() => { if (!off) setErr(true); });
     return () => { off = true; };
   }, [url, refId, m.id, tries]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!url) return err ? <Button variant="outline" onClick={() => { setErr(false); setTries(tries + 1); }}>Tap to retry</Button> : <p className="text-sm text-ink/60">Loading…</p>;
+  if (!url) return err ? <Button variant="outline" onClick={() => { setErr(false); setTries(tries + 1); }}>Tap to retry</Button> : <p className="text-sm text-ink/70">Loading…</p>;
   if (m.k === "video") return <video src={url} controls playsInline preload="metadata" className="max-h-[70dvh] w-full rounded-2xl bg-black" />;
   if (m.k === "audio") return <audio src={url} controls preload="metadata" className="w-full" />;
   return <img src={url} alt="" className="mx-auto max-h-[70dvh] rounded-2xl shadow-lg" />;

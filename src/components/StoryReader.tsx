@@ -27,7 +27,7 @@ function CommentsSheet({ storyId, onCount, onClose }: { storyId: string; onCount
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   return (
-    <div data-noswipe className="a-fade fixed inset-0 z-50 bg-ink/40" onClick={onClose}>
+    <div data-noswipe className="a-fade fixed inset-0 z-50 bg-ink/50" onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-label="Comments" onClick={(e) => e.stopPropagation()} style={{ bottom: inset }}
         className="a-sheet absolute inset-x-0 mx-auto flex max-h-[72dvh] w-full max-w-xl flex-col rounded-t-3xl bg-white shadow-2xl">
         <div className="flex shrink-0 items-center justify-between px-5 pb-1 pt-4">
@@ -80,11 +80,11 @@ function StoryView({ story, first, onDeleted }: { story: Story; first: boolean; 
           <button type="button" onClick={() => openProfile(story.author.username, me?.username)} aria-label={`Open ${story.author.nickname}'s profile`} className="press mt-0.5 shrink-0 rounded-full"><Avatar seed={story.author.username} className="h-10 w-10" /></button>
           <div className="min-w-0 flex-1 leading-tight">
             <h2 className="break-words font-display text-lg font-bold text-blush-700">{cur.title}</h2>
-            <p className="truncate text-xs text-ink/60"><button type="button" onClick={() => openProfile(story.author.username, me?.username)} className="font-semibold text-ink/80">{story.author.nickname}</button>{cur.edited && <span className="text-ink/50"> - Edited</span>} @{story.author.username} · {ago(story.time)}</p>
+            <p className="truncate text-xs text-ink/70"><button type="button" onClick={() => openProfile(story.author.username, me?.username)} className="font-semibold text-ink/80">{story.author.nickname}</button>{cur.edited && <span className="text-ink/60"> - Edited</span>} @{story.author.username} · {ago(story.time)}</p>
           </div>
           {story.mine
             ? <OwnerMenu label="Story options" onEdit={() => setModal("edit")} onDelete={() => setModal("delete")} />
-            : me && <button type="button" onClick={() => setModal("report")} aria-label="Report story" className="press grid h-10 w-10 shrink-0 place-items-center rounded-full text-ink/40 hover:text-blush-700"><FlagIcon className="h-5 w-5" /></button>}
+            : me && <button type="button" onClick={() => setModal("report")} aria-label="Report story" className="press grid h-10 w-10 shrink-0 place-items-center rounded-full text-ink/50 hover:text-blush-700"><FlagIcon className="h-5 w-5" /></button>}
         </div>
         <div className="relative min-h-0 flex-1"><StoryPager pages={cur.pages} gutter={56} label={`Pages of ${cur.title}`} swipe={false} pagerRef={pager} /></div>
       </div>
@@ -99,7 +99,7 @@ function StoryView({ story, first, onDeleted }: { story: Story; first: boolean; 
         <button type="button" onClick={share} aria-label="Share link" className={btn}><ShareIcon className="h-6 w-6" /></button>
       </div>
 
-      {first && <p aria-hidden="true" className="a-nudge pointer-events-none absolute bottom-[6.5rem] left-1/2 flex -translate-x-1/2 items-center gap-1 text-xs font-semibold text-ink/50"><ArrowUpIcon className="h-4 w-4" />more stories</p>}
+      {first && <p aria-hidden="true" className="a-nudge pointer-events-none absolute bottom-[6.5rem] left-1/2 flex -translate-x-1/2 items-center gap-1 text-xs font-semibold text-ink/60"><ArrowUpIcon className="h-4 w-4" />more stories</p>}
       {note && <p role="status" className="a-fade absolute left-1/2 top-16 z-10 -translate-x-1/2 rounded-full bg-ink/85 px-4 py-2 text-xs font-semibold text-white">{note}</p>}
     </section>
 

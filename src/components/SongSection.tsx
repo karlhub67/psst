@@ -61,7 +61,7 @@ export default function SongSection({ value: f, onChange, error }: { value: Song
   const live = sid ? songError(f.songUrl, f.songStart, f.songEnd) : "";
   return (
     <div className="space-y-3 rounded-2xl border-2 border-blush-100 p-3">
-      <p className="flex items-center gap-2 text-sm font-semibold"><MusicIcon className="h-5 w-5 text-blush-500" />Song <span className="font-normal text-ink/60">(optional)</span></p>
+      <p className="flex items-center gap-2 text-sm font-semibold"><MusicIcon className="h-5 w-5 text-blush-500" />Song <span className="font-normal text-ink/70">(optional)</span></p>
       {/* type="text" + inputMode="url" (not type="url") and a neutral name keep the browser from offering saved logins or cards here. */}
       <TextField label="Spotify or YouTube link" name="song_link" type="text" value={f.songUrl} onChange={(e) => onChange({ songUrl: e.target.value })} inputMode="url" autoCapitalize="none" autoComplete="off" autoCorrect="off" spellCheck={false}
         placeholder="Paste a Spotify or YouTube link" error={error && !sid ? error : f.songUrl.trim() && !sid ? "Paste a Spotify or YouTube song link." : ""} />
@@ -74,10 +74,10 @@ export default function SongSection({ value: f, onChange, error }: { value: Song
             onChange(patch);
           }} />
           <TimeField label="End" name="song_end" value={f.songEnd} onChange={(v) => onChange({ songEnd: v })} />
-          <p className={`-mt-1 text-xs sm:col-span-2 ${live || error ? "font-medium text-red-700" : "text-ink/60"}`} role={live || error ? "alert" : undefined}>
+          <p className={`-mt-1 text-xs sm:col-span-2 ${live || error ? "font-medium text-red-700" : "text-ink/70"}`} role={live || error ? "alert" : undefined}>
             {live || error || `${secs > 0 ? `${secs}s` : ""} · max 45s`}
           </p>
-          <p className="-mt-1 text-xs text-ink/60 sm:col-span-2">{isYt
+          <p className="-mt-1 text-xs text-ink/70 sm:col-span-2">{isYt
             ? "YouTube plays your exact start and end for everyone, but YouTube may show a short ad first."
             : "Heads up: Spotify only plays your exact start and end for people who are logged in to Spotify. Everyone else hears a 30-second preview that Spotify chooses. Want the exact part for everyone? Paste a YouTube link instead."}</p>
         </div>
