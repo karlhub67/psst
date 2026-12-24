@@ -316,7 +316,7 @@ async function newSession(env: Env, userId: string, ms = SESSION_MS): Promise<st
 // ---------- owner account ----------
 /** The owner login exists only when every owner secret is set. */
 const ownerReady = (env: Env) =>
-  !!env.OWNER_USERNAME && !!env.OWNER_PASSWORD && env.OWNER_PASSWORD.length >= 10 && !!env.OWNER_EMAIL && !!env.RESEND_API_KEY;
+  !!env.OWNER_USERNAME?.trim() && (env.OWNER_PASSWORD?.trim().length ?? 0) >= 10 && !!env.OWNER_EMAIL?.trim() && !!env.RESEND_API_KEY?.trim();
 const isOwner = (env: Env, u: { id: string } | null) => !!u && u.id === OWNER_ID && ownerReady(env);
 const isOwnerName = (env: Env, username: string) => ownerReady(env) && username.trim().toLowerCase() === (env.OWNER_USERNAME as string).trim().toLowerCase();
 
@@ -339,9 +339,9 @@ async function sendOwnerCode(env: Env, code: string): Promise<void> {
   try {
     const r = await fetch("https://api.resend.com/emails", {
       method: "POST",
-      headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
+      headers: { authorization: `Bearer ${env.RESEND_API_KEY?.trim()}`, "content-type": "application/json" },
       body: JSON.stringify({
-        from: env.MAIL_FROM || "Psst! <onboarding@resend.dev>", to: [env.OWNER_EMAIL], subject: "Your Psst! owner login code",
+        from: env.MAIL_FROM || "Psst! <onboarding@resend.dev>", to: [env.OWNER_EMAIL?.trim()], subject: "Your Psst! owner login code",
         text: `Your Psst! owner login code is ${code}\n\nIt works for 10 minutes. If you didn't try to log in, ignore this email.`,
       }),
     });
@@ -354,7 +354,7 @@ async function sendOwnerCode(env: Env, code: string): Promise<void> {
 async function ownerLogin(env: Env, req: Request, password: string): Promise<Response> {
   await rateLimit(env, req, "owner-login", 5, 900);
   await rateKey(env, "owner-login-all", 20, 3600); // whoever is guessing, they can't make many emails or many tries
-  const same = safeEqual(await sha256Hex(password), await sha256Hex(env.OWNER_PASSWORD as string));
+  const same = safeEqual(await sha256Hex(password.trim()), await sha256Hex((env.OWNER_PASSWORD as string).trim()));
   if (!same) throw new HttpError(401, "That username and password don't match.");
   const ticket = randomToken("ot", 18);
   const n = crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000;
@@ -533,6 +533,20 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       if (!row || !ok) throw new HttpError(401, "That username and password don't match.");
       const token = await newSession(env, row.id);
       return json({ ok: true }, 200, { "set-cookie": sessionCookie(token, SESSION_MS / 1000) });
+    }
+    // TEMPORARY setup check (remove once the owner login works): yes/no answers only, never a secret's value.
+    if (p === "/api/auth/owner/status" && method === "GET") {
+      await rateLimit(env, req, "owner-status", 20, 900);
+      const name = (env.OWNER_USERNAME ?? "").trim().toLowerCase();
+      const row = name ? await env.DB.prepare("SELECT id FROM users WHERE username_lc = ?").bind(name).first<{ id: string }>() : null;
+      return json({
+        OWNER_USERNAME: !!name,
+        OWNER_PASSWORD_10_OR_MORE: (env.OWNER_PASSWORD?.trim().length ?? 0) >= 10,
+        OWNER_EMAIL: !!env.OWNER_EMAIL?.trim(),
+        RESEND_API_KEY: !!env.RESEND_API_KEY?.trim(),
+        usernameUsedByNormalAccount: !!row && row.id !== OWNER_ID,
+        ready: ownerReady(env),
+      });
     }
     // Step 2 of the owner login: the emailed code. Five tries, ten minutes, one use.
     if (p === "/api/auth/owner/verify" && method === "POST") {
