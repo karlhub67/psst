@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import GiftStage from "../components/GiftStage";
+import Intro, { armIntro, leaveFullscreen } from "../components/Intro";
 import { GiftArt, type DesignId } from "../components/gifts";
 import LetterWithSong from "../components/Letter";
 import { spotifyApi, type SongClip } from "../components/Song";
@@ -15,6 +16,7 @@ import type { ViewPage } from "../lib/ultimate";
 const reactions = ["❤️", "😊", "🥹", "😳", "🎉"];
 type Phase = "closed" | "opening" | "open";
 type Meta = {
+  intro?: string;
   role: "recipient" | "sender"; /** true when the logged-in sender opened their own recipient link */ owner?: boolean; design: DesignId; category: string; status: string; closed: boolean;
   passwordRequired: boolean; password: { type: string; hint: string } | null; locked: boolean; attemptsLeft: number;
 };
@@ -50,6 +52,8 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
   const { me, loaded } = useSession();
   const want = new URLSearchParams(useSearch()).get("do"); // set when someone comes back from logging in: what they tapped before
   const autoDone = useRef(false);
+  const armed = useRef(false); // the password tap already allowed full screen and sound
+  const [intro, setIntro] = useState<"play" | "reveal" | "done">("play");
   const isUltimate = content?.kind === "ultimate";
   // What comes out of the 3D box (null until the gift has been opened and its content has arrived).
   const items = useMemo(() => {
@@ -136,7 +140,7 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
       </div>
     );
   if (meta.data.passwordRequired && meta.data.password && !unlocked)
-    return <PasswordScreen base={base} design={meta.data.design} password={meta.data.password} attemptsLeft={meta.data.attemptsLeft} onUnlocked={() => setUnlocked(true)} onLocked={() => setLockedNow(true)} />;
+    return <PasswordScreen base={base} design={meta.data.design} password={meta.data.password} attemptsLeft={meta.data.attemptsLeft} animated={!!meta.data.intro} onUnlocked={() => { armed.current = true; setUnlocked(true); }} onLocked={() => setLockedNow(true)} />;
 
   const design = (content?.design ?? meta.data.design) as DesignId;
 
@@ -173,12 +177,19 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
       {msg && <p role="status" className="mt-4 text-center text-sm text-blush-700">{msg}</p>}
     </>
   );
+  const animated = meta.data.role === "recipient" && !!meta.data.intro;
+  const withIntro = (gift: ReactNode) => !animated ? gift : (
+    <>
+      {intro !== "done" && <Intro armed={armed.current} onReveal={() => setIntro("reveal")} onDone={() => setIntro("done")} />}
+      {intro !== "play" && <div className="a-intro-in">{gift}</div>}
+    </>
+  );
   if (!flat)
-    return (
+    return withIntro(
       <GiftStage design={design} items={items} song={content?.song ?? null} heading="A secret for you" actions={actions} error={err} inApp={inApp} resetKey={resetKey}
         onStart={() => void openIt()} onFail={() => setFlat(true)} />
     );
-  return (
+  return withIntro(
     <>
       {!showLetter && (
         <div className={`relative mx-auto grid min-h-[70dvh] max-w-md place-items-center overflow-hidden px-4 pb-10 text-center ${inApp ? "pt-16" : "pt-10"}`}>
@@ -221,8 +232,8 @@ function GiftPage({ giftRef, inApp }: { giftRef: string; inApp: boolean }) {
   );
 }
 
-function PasswordScreen({ base, design, password, attemptsLeft, onUnlocked, onLocked }: {
-  base: string; design: DesignId; password: { type: string; hint: string }; attemptsLeft: number; onUnlocked: () => void; onLocked: () => void;
+function PasswordScreen({ base, design, password, attemptsLeft, animated, onUnlocked, onLocked }: {
+  base: string; design: DesignId; password: { type: string; hint: string }; attemptsLeft: number; animated: boolean; onUnlocked: () => void; onLocked: () => void;
 }) {
   const [answer, setAnswer] = useState("");
   const [left, setLeft] = useState(attemptsLeft);
@@ -232,13 +243,15 @@ function PasswordScreen({ base, design, password, attemptsLeft, onUnlocked, onLo
     e.preventDefault();
     if (!answer.trim() || busy) return;
     setErr(""); setBusy(true);
+    if (animated) armIntro();
     try {
       const r = await api<{ ok: boolean; locked: boolean; attemptsLeft: number }>(`${base}/unlock`, { method: "POST", body: { answer } });
       if (r.ok) { onUnlocked(); return; }
+      if (animated) leaveFullscreen();
       if (r.locked) { onLocked(); return; }
       setLeft(r.attemptsLeft); setAnswer("");
       setErr(`Wrong password. ${r.attemptsLeft} ${r.attemptsLeft === 1 ? "try" : "tries"} left.`);
-    } catch (x) { setErr(x instanceof ApiError ? x.message : "Couldn't check that. Try again."); }
+    } catch (x) { if (animated) leaveFullscreen(); setErr(x instanceof ApiError ? x.message : "Couldn't check that. Try again."); }
     finally { setBusy(false); }
   };
   return (

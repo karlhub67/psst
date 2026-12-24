@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import QrArt from "../components/QrArt";
 import PageBar from "../components/PageBar";
 import { designs, type DesignId } from "../components/gifts";
 import { Button, Card, Notice, SelectField, TextArea, TextField } from "../components/ui";
@@ -7,6 +8,7 @@ import { categories } from "../lib/sample";
 
 type Row = { id: string; kind: string; design: string; category: string; delivery: string; status: string; createdAt: number; title: string; preview: string };
 type Detail = {
+  intro: string; newPath?: string;
   id: string; kind: string; design: DesignId; category: string; delivery: string; status: string; createdAt: number;
   title: string; message: string; hint: string; pages: { text: string; files: number }[] | null; end: { title: string; text: string } | null;
 };
@@ -67,12 +69,13 @@ export default function Owner() {
 
 function GiftEditor({ id, onBack, onSaved }: { id: string; onBack: () => void; onSaved: (d: Detail) => void }) {
   const [d, setD] = useState<Detail | null>(null);
-  const [f, setF] = useState<{ title: string; message: string; hint: string; category: string; design: string; pages: string[]; endTitle: string; endText: string } | null>(null);
+  const [f, setF] = useState<{ title: string; message: string; hint: string; category: string; design: string; intro: string; pages: string[]; endTitle: string; endText: string } | null>(null);
   const [err, setErr] = useState("");
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
+  const [link, setLink] = useState("");
 
-  const fill = (x: Detail) => { setD(x); setF({ title: x.title, message: x.message, hint: x.hint, category: x.category, design: x.design, pages: (x.pages ?? []).map((p) => p.text), endTitle: x.end?.title ?? "", endText: x.end?.text ?? "" }); };
+  const fill = (x: Detail) => { setD(x); setF({ title: x.title, message: x.message, hint: x.hint, category: x.category, design: x.design, intro: x.intro, pages: (x.pages ?? []).map((p) => p.text), endTitle: x.end?.title ?? "", endText: x.end?.text ?? "" }); };
   useEffect(() => {
     let off = false;
     api<Detail>(`/api/owner/gifts/${encodeURIComponent(id)}`).then((x) => { if (!off) fill(x); }).catch((e) => { if (!off) setErr(e instanceof ApiError ? e.message : "Couldn't load this gift."); });
@@ -87,10 +90,10 @@ function GiftEditor({ id, onBack, onSaved }: { id: string; onBack: () => void; o
   const save = async () => {
     setBusy(true); setErr(""); setMsg("");
     try {
-      const body: Record<string, unknown> = { title: f.title, message: f.message, hint: f.hint, category: f.category, design: f.design };
+      const body: Record<string, unknown> = { title: f.title, message: f.message, hint: f.hint, category: f.category, design: f.design, intro: f.intro };
       if (ultimate) { body.pages = f.pages; body.endTitle = f.endTitle; body.endText = f.endText; }
       const x = await api<Detail>(`/api/owner/gifts/${encodeURIComponent(id)}`, { method: "PATCH", body });
-      fill(x); onSaved(x); setMsg("Saved. The next person who opens it sees the new words.");
+      fill(x); onSaved(x); setLink(x.newPath ? window.location.origin + x.newPath : ""); setMsg("Saved. Here is the new link and QR code.");
     } catch (e) { setErr(e instanceof ApiError ? e.message : "Couldn't save."); }
     finally { setBusy(false); }
   };
@@ -108,6 +111,10 @@ function GiftEditor({ id, onBack, onSaved }: { id: string; onBack: () => void; o
         <SelectField label="Design" value={f.design} onChange={(e) => set("design", e.target.value)}>
           {designs.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
         </SelectField>
+        <SelectField label="Animation before the gift" value={f.intro} onChange={(e) => set("intro", e.target.value)}>
+          <option value="">None</option>
+          <option value="christmas">Merry Christmas</option>
+        </SelectField>
       </Card>
       {ultimate && (
         <Card className="space-y-4">
@@ -120,6 +127,13 @@ function GiftEditor({ id, onBack, onSaved }: { id: string; onBack: () => void; o
       )}
       {err && <p role="alert" className="text-sm font-medium text-red-700">{err}</p>}
       {msg && <p role="status" className="text-sm text-blush-700">{msg}</p>}
+      {link && (
+        <Card className="space-y-3 text-center">
+          <p className="break-all text-sm">{link}</p>
+          <Button variant="outline" onClick={() => void navigator.clipboard.writeText(link)}>Copy link</Button>
+          <QrArt key={link} link={link} defaultStyle="gift" />
+        </Card>
+      )}
       <div className="flex gap-3">
         <Button disabled={busy} onClick={() => void save()}>{busy ? "Saving…" : "Save changes"}</Button>
         <Button variant="ghost" onClick={onBack}>Back to list</Button>

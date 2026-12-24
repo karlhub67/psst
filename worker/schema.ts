@@ -19,6 +19,7 @@ export const SCHEMA: string[] = [
   `CREATE INDEX IF NOT EXISTS gifts_sender ON gifts(sender_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS gifts_recipient ON gifts(recipient_user_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS gifts_claim ON gifts(claim_hash)`,
+  `CREATE TABLE IF NOT EXISTS gift_links (h TEXT PRIMARY KEY, gift_id TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS gift_keywords (gift_id TEXT NOT NULL, h TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS kw_h ON gift_keywords(h)`,
   // Search index v2 (migrations/0002_search_index.sql). kind: 'w' = whole word, 'p' = prefix (3+ letters).
@@ -114,6 +115,7 @@ export const COLUMNS: { table: string; column: string; ddl: string }[] = [
   // ---- migrations/0006_social_media.sql ----
   // kind: 'card' (a Confession / Gift) or 'ultimate' (an Ultimate Gift). pages_enc: AES-GCM JSON of an Ultimate Gift's pages.
   { table: "gifts", column: "kind", ddl: "ALTER TABLE gifts ADD COLUMN kind TEXT NOT NULL DEFAULT 'card'" },
+  { table: "gifts", column: "intro", ddl: "ALTER TABLE gifts ADD COLUMN intro TEXT NOT NULL DEFAULT ''" },
   { table: "gifts", column: "pages_enc", ddl: "ALTER TABLE gifts ADD COLUMN pages_enc TEXT NOT NULL DEFAULT ''" },
   // Time of the last edit (0 = never edited). Shown as "Edited" next to the nickname.
   { table: "posts", column: "edited_at", ddl: "ALTER TABLE posts ADD COLUMN edited_at INTEGER NOT NULL DEFAULT 0" },

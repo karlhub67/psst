@@ -1,0 +1,1074 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Two Little Pigs' Christmas</title>
+<meta name="claude:search" content="A 3D animated Christmas short film. A blue pig and a pink pig decorate a tree on a floating island, light it up at night and set off fireworks. Play, pause, scrub or restart it.">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#0b1233;font-family:"Trebuchet MS","Segoe UI",system-ui,sans-serif}
+#stage{position:fixed;inset:0;background:linear-gradient(#6ec2f2,#e6f7ff 75%)}
+canvas{display:block;width:100%;height:100%}
+#title{position:fixed;left:0;right:0;top:21%;text-align:center;pointer-events:none;opacity:0;font-weight:900;font-size:min(14vw,84px);line-height:1.02;color:#ffe27a;-webkit-text-stroke:2px #c8262f;paint-order:stroke fill;letter-spacing:1px}
+#bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:10px;align-items:center;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:rgba(10,16,40,.45);color:#fff;font-size:13px}
+button{border:0;border-radius:999px;background:#fff;color:#14204a;font:700 13px inherit;padding:9px 13px;min-width:52px}
+#begin{position:fixed;left:50%;bottom:22%;transform:translateX(-50%);display:none;white-space:nowrap;font-size:17px;padding:15px 24px;box-shadow:0 6px 24px rgba(0,0,0,.3)}
+input{flex:1;min-width:0;accent-color:#ffd34d}
+#load{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;color:#14315c;font-size:18px;text-align:center;padding:24px}
+.intro #bar,.intro #begin{display:none!important}
+</style></head><body>
+<div id="stage"></div><div id="title">MERRY<br>CHRISTMAS!!</div><div id="load">Wrapping the presents…</div>
+<button id="begin">▶ Start with music</button>
+<div id="bar"><button id="play">Pause</button><input id="seek" type="range" min="0" max="204" step="0.1" value="0" aria-label="Scrub the film"><span id="clock">0:00</span><button id="again">Restart</button><button id="sound" aria-label="Music on or off">🔇</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+/* ---------- the pig's shape, as plain mesh data (one seamless skin) ---------- */
+function buildPig(cell, pals) {
+  var SKY = [135,206,235], DEEP = [78,166,214], SNOUT = [178,226,247], PINK = [255,170,197], DARK = [35,50,63], WHITE = [255,255,255];
+  var len = Math.hypot, clamp = function (v, a, b) { return v < a ? a : v > b ? b : v; };
+  function smin(a, b, k) { var h = clamp(0.5 + 0.5 * (b - a) / k, 0, 1); return b + (a - b) * h - k * h * (1 - h); }
+  function ell(x, y, z, rx, ry, rz) { var k0 = len(x / rx, y / ry, z / rz), k1 = len(x / (rx * rx), y / (ry * ry), z / (rz * rz)); return k1 ? k0 * (k0 - 1) / k1 : -Math.min(rx, ry, rz); }
+  function leg(x, y, z) { var dx = len(x, z) - 0.14, dy = Math.abs(y) - 0.24; return len(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0) - 0.11; }
+  var EAR = { bx: 0.56, by: 1.12, bz: 0.38, ux: 0.55, uy: 0.835, h: 0.5, r1: 0.29, r2: 0.11, flat: 0.62 };
+  function earLocal(x, y, z) { var px = Math.abs(x) - EAR.bx, py = y - EAR.by; return [px * EAR.uy - py * EAR.ux, px * EAR.ux + py * EAR.uy, z - EAR.bz]; }
+  function ear(x, y, z) { // a soft, flattened, rounded cone
+    var p = earLocal(x, y, z), qz = p[2] / EAR.flat, t = clamp(p[1] / EAR.h, 0, 1);
+    return (len(p[0], p[1] - t * EAR.h, qz) - (EAR.r1 + (EAR.r2 - EAR.r1) * t)) * 0.7;
+  }
+  function snout(x, y, z) { var q = len(x / 0.39, y / 0.29), dx = (q - 1) * 0.29 + 0.1, dz = Math.abs(z) - 0.06; return len(Math.max(dx, 0), Math.max(dz, 0)) + Math.min(Math.max(dx, dz), 0) - 0.1; }
+  function nostril(x, y, z) { return ell(Math.abs(x) - 0.135, y - 0.25, z - 1.53, 0.055, 0.085, 0.07); }
+  function sdf(x, y, z) {
+    var d = smin(ell(x, y + 0.45, z + 0.4, 1.02, 0.9, 1.12), ell(x, y - 0.45, z - 0.45, 1.02, 0.92, 0.9), 0.3);
+    var ax = Math.abs(x) - 0.53;
+    d = smin(d, Math.min(leg(ax, y + 1.27, z - 0.15), leg(ax, y + 1.27, z + 0.98)), 0.17);
+    d = smin(d, ear(x, y, z), 0.09);
+    d = smin(d, snout(x, y - 0.25, z - 1.37), 0.045);
+    return Math.max(d, -nostril(x, y, z));
+  }
+  function normal(x, y, z) { var e = 0.004, a = sdf(x + e, y, z) - sdf(x - e, y, z), b = sdf(x, y + e, z) - sdf(x, y - e, z), c = sdf(x, y, z + e) - sdf(x, y, z - e), l = len(a, b, c) || 1; return [a / l, b / l, c / l]; }
+  function mix(a, b, t) { t = clamp(t, 0, 1); return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]; }
+  function soft(edge, v, w) { return clamp(0.5 + (edge - v) / w, 0, 1); } // 1 inside, 0 outside, smooth edge
+  function paint(x, y, z) { // colors are painted onto the skin, so nothing floats or flickers
+    var c = SKY;
+    c = mix(c, SNOUT, soft(0.012, snout(x, y - 0.25, z - 1.37), 0.035));
+    c = mix(c, DEEP, soft(0.012, nostril(x, y, z), 0.02));
+    c = mix(c, DEEP, soft(-1.43, y, 0.04));
+    var cheek = len((Math.abs(x) - 0.66) / 0.19, (y - 0.27) / 0.125); if (z > 0.6) c = mix(c, PINK, (1.15 - cheek) / 0.55);
+    var p = earLocal(x, y, z), t = clamp((p[1] - 0.2) / 0.24, 0, 1), inner = len(p[0], p[1] - 0.2 - t * 0.24) - (0.14 - 0.09 * t);
+    if (p[2] > 0.04 && p[1] > 0.08 && p[1] < 0.6) c = mix(c, PINK, soft(0, inner, 0.035) * clamp((p[1] - 0.08) / 0.08, 0, 1));
+    return c;
+  }
+
+  // surface nets: turn the shape into a mesh, one vertex per grid cell the surface passes through
+  function skin(cell) {
+    var min = [-1.55, -1.75, -1.7], max = [1.55, 1.9, 1.75], n = [0, 1, 2].map(function (i) { return Math.ceil((max[i] - min[i]) / cell) + 1; });
+    var nx = n[0], ny = n[1], nz = n[2], v = new Float32Array(nx * ny * nz), id = new Int32Array(nx * ny * nz).fill(-1), pos = [], nor = [], col = [], tri = [];
+    var at = function (i, j, k) { return i + nx * (j + ny * k); };
+    var B = 6, k, j, i;
+    for (var bk = 0; bk < nz; bk += B) for (var bj = 0; bj < ny; bj += B) for (var bi = 0; bi < nx; bi += B) {
+      var mid = sdf(min[0] + (bi + B / 2) * cell, min[1] + (bj + B / 2) * cell, min[2] + (bk + B / 2) * cell), far = Math.abs(mid) > B * cell * 1.6;
+      for (k = bk; k < Math.min(nz, bk + B); k++) for (j = bj; j < Math.min(ny, bj + B); j++) for (i = bi; i < Math.min(nx, bi + B); i++)
+        v[at(i, j, k)] = far ? mid : sdf(min[0] + i * cell, min[1] + j * cell, min[2] + k * cell);
+    }
+    for (k = 0; k < nz - 1; k++) for (j = 0; j < ny - 1; j++) for (i = 0; i < nx - 1; i++) {
+      var sx = 0, sy = 0, sz = 0, m = 0;
+      for (var c = 0; c < 8; c++) for (var ax = 0; ax < 3; ax++) {
+        if (c >> ax & 1) continue;
+        var d = c | 1 << ax, a = v[at(i + (c & 1), j + (c >> 1 & 1), k + (c >> 2 & 1))], b = v[at(i + (d & 1), j + (d >> 1 & 1), k + (d >> 2 & 1))];
+        if (a < 0 === b < 0) continue;
+        var f = a / (a - b); sx += (c & 1) + (ax === 0 ? f : 0); sy += (c >> 1 & 1) + (ax === 1 ? f : 0); sz += (c >> 2 & 1) + (ax === 2 ? f : 0); m++;
+      }
+      if (!m) continue;
+      var x = min[0] + (i + sx / m) * cell, y = min[1] + (j + sy / m) * cell, z = min[2] + (k + sz / m) * cell, q = normal(x, y, z), s = sdf(x, y, z);
+      x -= q[0] * s; y -= q[1] * s; z -= q[2] * s; q = normal(x, y, z);
+      id[at(i, j, k)] = pos.length / 3; pos.push(x, y, z); nor.push(q[0], q[1], q[2]); 
+    }
+    function face(a, b, c) { // wind every triangle so it faces outward
+      var ux = pos[b*3]-pos[a*3], uy = pos[b*3+1]-pos[a*3+1], uz = pos[b*3+2]-pos[a*3+2], wx = pos[c*3]-pos[a*3], wy = pos[c*3+1]-pos[a*3+1], wz = pos[c*3+2]-pos[a*3+2];
+      var dot = (uy*wz-uz*wy)*(nor[a*3]+nor[b*3]+nor[c*3]) + (uz*wx-ux*wz)*(nor[a*3+1]+nor[b*3+1]+nor[c*3+1]) + (ux*wy-uy*wx)*(nor[a*3+2]+nor[b*3+2]+nor[c*3+2]);
+      if (dot >= 0) tri.push(a, b, c); else tri.push(a, c, b);
+    }
+    var step = [[1,0,0],[0,1,0],[0,0,1]];
+    for (k = 1; k < nz - 1; k++) for (j = 1; j < ny - 1; j++) for (i = 1; i < nx - 1; i++) for (ax = 0; ax < 3; ax++) {
+      var e = step[ax], u = step[(ax + 1) % 3], w = step[(ax + 2) % 3];
+      if (v[at(i, j, k)] < 0 === v[at(i + e[0], j + e[1], k + e[2])] < 0) continue;
+      var q0 = id[at(i, j, k)], q1 = id[at(i - u[0], j - u[1], k - u[2])], q2 = id[at(i - u[0] - w[0], j - u[1] - w[1], k - u[2] - w[2])], q3 = id[at(i - w[0], j - w[1], k - w[2])];
+      face(q0, q1, q2); face(q0, q2, q3);
+    }
+    var cols = pals.map(function (pl) { SKY = pl.sky; DEEP = pl.deep; SNOUT = pl.snout; PINK = pl.blush; var out = []; for (var n = 0; n < pos.length; n += 3) { var cc = paint(pos[n], pos[n + 1], pos[n + 2]); out.push(cc[0] / 255, cc[1] / 255, cc[2] / 255); } return out; });
+    return { pos: pos, nor: nor, cols: cols, tri: tri };
+  }
+  // where the front of the face is at (x, y)
+  function front(x, y) { for (var z = 2; z > 0; z -= 0.01) if (sdf(x, y, z) < 0) { var lo = z, hi = z + 0.01; for (var i = 0; i < 12; i++) { var m = (lo + hi) / 2; if (sdf(x, y, m) < 0) lo = m; else hi = m; } return lo; } return 0; }
+  function blob(cx, cy, cz, rx, ry, rz, color) {
+    var W = 32, H = 24, pos = [], nor = [], col = [], tri = [];
+    for (var j = 0; j <= H; j++) for (var i = 0; i <= W; i++) {
+      var th = j / H * Math.PI, ph = i / W * Math.PI * 2, x = Math.sin(th) * Math.cos(ph), y = Math.cos(th), z = Math.sin(th) * Math.sin(ph), l = len(x / rx, y / ry, z / rz);
+      pos.push(cx + x * rx, cy + y * ry, cz + z * rz); nor.push(x / rx / l, y / ry / l, z / rz / l); col.push(color[0] / 255, color[1] / 255, color[2] / 255);
+    }
+    for (j = 0; j < H; j++) for (i = 0; i < W; i++) { var a = j * (W + 1) + i, b = a + W + 1; tri.push(a, a + 1, b, a + 1, b + 1, b); }
+    return { pos: pos, nor: nor, col: col, tri: tri };
+  }
+  function rope(path, radius, color) { // a smooth tube with rounded ends
+    var R = 12, pos = [], nor = [], col = [], tri = [], parts = [];
+    var side = null;
+    path.forEach(function (p, i) {
+      var a = path[Math.max(0, i - 1)], b = path[Math.min(path.length - 1, i + 1)], t = [b[0]-a[0], b[1]-a[1], b[2]-a[2]], l = len(t[0],t[1],t[2]); t = [t[0]/l, t[1]/l, t[2]/l];
+      var ref = side || (Math.abs(t[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]), dot = ref[0]*t[0]+ref[1]*t[1]+ref[2]*t[2], u = [ref[0]-t[0]*dot, ref[1]-t[1]*dot, ref[2]-t[2]*dot], ul = len(u[0],u[1],u[2]); u = [u[0]/ul, u[1]/ul, u[2]/ul]; side = u;
+      var w = [t[1]*u[2]-t[2]*u[1], t[2]*u[0]-t[0]*u[2], t[0]*u[1]-t[1]*u[0]];
+      for (var k = 0; k <= R; k++) { var an = k / R * Math.PI * 2, nx = u[0]*Math.cos(an)+w[0]*Math.sin(an), ny = u[1]*Math.cos(an)+w[1]*Math.sin(an), nz = u[2]*Math.cos(an)+w[2]*Math.sin(an);
+        pos.push(p[0]+nx*radius, p[1]+ny*radius, p[2]+nz*radius); nor.push(nx, ny, nz); col.push(color[0]/255, color[1]/255, color[2]/255); }
+      if (i) for (k = 0; k < R; k++) { var q = (i - 1) * (R + 1) + k, s = q + R + 1; tri.push(q, q + 1, s, q + 1, s + 1, s); }
+    });
+    parts.push({ pos: pos, nor: nor, col: col, tri: tri });
+    [path[0], path[path.length - 1]].forEach(function (p) { parts.push(blob(p[0], p[1], p[2], radius, radius, radius, color)); });
+    return parts;
+  }
+
+  var main = skin(cell), parts = [], eyes = [];
+  [-1, 1].forEach(function (s) {
+    var x = s * 0.4, y = 0.66, z = front(x, y) - 0.015;
+    eyes.push({ y: y, parts: [blob(x, y, z, 0.125, 0.155, 0.07, DARK), blob(x + 0.04, y + 0.06, z + 0.064, 0.042, 0.047, 0.018, WHITE), blob(x - 0.04, y - 0.055, z + 0.064, 0.02, 0.022, 0.012, WHITE)] });
+  });
+  var mouth = []; for (var i = 0; i <= 20; i++) { var mx = -0.17 + i * 0.017, my = -0.19 + 0.085 * (mx / 0.17) * (mx / 0.17); mouth.push([mx, my, front(mx, my) + 0.008]); }
+  var mouthParts = rope(mouth, 0.022, DARK);
+  var tail = []; for (i = 0; i <= 60; i++) { var t = i / 60, a = t * Math.PI * 3.6; tail.push([Math.sin(a) * 0.19 * Math.min(1, t * 2.5), -0.3 + (1 - Math.cos(a)) * 0.17 * Math.min(1, t * 2.5), -1.42 - t * 0.45]); }
+  var tails = pals.map(function (pl) { return rope(tail, 0.052, pl.deep); });
+  return { skin: main, mouth: mouthParts, tails: tails, eyes: eyes };
+}
+
+/* ---------- Two little pigs decorate their Christmas tree: the whole film as a function of time ----------
+   Uses only Group, Mesh, Points, BufferGeometry, materials and PointLight, so every frame can be rebuilt for any time. */
+function makeFilm(T, buildPig) {
+  var PI = Math.PI, TAU = PI * 2, cos = Math.cos, sin = Math.sin, abs = Math.abs, min = Math.min, max = Math.max, hyp = Math.hypot;
+  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+  function ease(x) { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function lerp3(a, b, t) { return [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)]; }
+  function hex(h) { return [(h >> 16 & 255) / 255, (h >> 8 & 255) / 255, (h & 255) / 255]; }
+  function rnd(i) { var x = sin(i * 91.7 + 13.1) * 43758.5453; return x - Math.floor(x); }
+  function keys(list) { // [[time, value or array], ...] with soft in and out
+    return function (t) {
+      if (t <= list[0][0]) return list[0][1];
+      for (var i = 1; i < list.length; i++) if (t <= list[i][0]) {
+        var a = list[i - 1], b = list[i], f = ease((t - a[0]) / (b[0] - a[0] || 1));
+        return Array.isArray(a[1]) ? a[1].map(function (v, k) { return lerp(v, b[1][k], f); }) : lerp(a[1], b[1], f);
+      }
+      return list[list.length - 1][1];
+    };
+  }
+
+  /* ---- shapes ---- */
+  function geometry(pos, nor, idx, col) {
+    var g = new T.BufferGeometry();
+    g.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
+    g.setAttribute("normal", new T.Float32BufferAttribute(nor, 3));
+    if (col) g.setAttribute("color", new T.Float32BufferAttribute(col, 3));
+    g.setIndex(idx);
+    return g;
+  }
+  function lathe(rings, seg) { // rings: [radius, y, normalR, normalY]
+    var pos = [], nor = [], idx = [];
+    rings.forEach(function (r) { for (var i = 0; i <= seg; i++) { var a = i / seg * TAU; pos.push(cos(a) * r[0], r[1], sin(a) * r[0]); nor.push(cos(a) * r[2], r[3], sin(a) * r[2]); } });
+    for (var j = 0; j < rings.length - 1; j++) for (var i = 0; i < seg; i++) { var a = j * (seg + 1) + i, b = a + seg + 1; idx.push(a, b, a + 1, a + 1, b, b + 1); }
+    return geometry(pos, nor, idx);
+  }
+  function cyl(rt, rb, h, seg) { var ny = (rb - rt) / h, l = hyp(1, ny); return lathe([[0, -h / 2, 0, -1], [rb, -h / 2, 0, -1], [rb, -h / 2, 1 / l, ny / l], [rt, h / 2, 1 / l, ny / l], [rt, h / 2, 0, 1], [0, h / 2, 0, 1]], seg || 24); }
+  function sphereGeo(r, seg) { var rings = [], n = seg || 14; for (var j = 0; j <= n; j++) { var a = -PI / 2 + j / n * PI; rings.push([cos(a) * r, sin(a) * r, cos(a), sin(a)]); } return lathe(rings, n + 6); }
+  function box(w, h, d) {
+    var pos = [], nor = [], idx = [], s = [w / 2, h / 2, d / 2];
+    [0, 1, 2].forEach(function (ax) { [-1, 1].forEach(function (sg) {
+      var u = (ax + 1) % 3, v = (ax + 2) % 3, base = pos.length / 3;
+      [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(function (c) { var p = [0, 0, 0], n = [0, 0, 0]; p[ax] = sg * s[ax]; p[u] = c[0] * s[u]; p[v] = c[1] * s[v]; n[ax] = sg; pos.push(p[0], p[1], p[2]); nor.push(n[0], n[1], n[2]); });
+      if (sg > 0) idx.push(base, base + 1, base + 2, base, base + 2, base + 3); else idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
+    }); });
+    return geometry(pos, nor, idx);
+  }
+  function flatTris(tris) { // [[a,b,c], ...] with one flat normal each
+    var pos = [], nor = [], idx = [];
+    tris.forEach(function (t) {
+      var a = t[0], b = t[1], c = t[2], u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+      var n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]], l = hyp(n[0], n[1], n[2]) || 1;
+      t.forEach(function (p) { idx.push(pos.length / 3); pos.push(p[0], p[1], p[2]); nor.push(n[0] / l, n[1] / l, n[2] / l); });
+    });
+    return geometry(pos, nor, idx);
+  }
+  function starGeo(r, depth) {
+    var tris = [], pts = [];
+    for (var i = 0; i < 10; i++) { var a = PI / 2 + i * PI / 5, q = i % 2 ? r * 0.45 : r; pts.push([cos(a) * q, sin(a) * q, 0]); }
+    for (i = 0; i < 10; i++) { var p = pts[i], n = pts[(i + 1) % 10]; tris.push([[0, 0, depth], p, n]); tris.push([[0, 0, -depth], n, p]); }
+    return flatTris(tris);
+  }
+  function mat(color, extra) { return new T.MeshStandardMaterial(Object.assign({ color: color, roughness: 0.65, metalness: 0 }, extra || {})); }
+  function basic(color, extra) { return new T.MeshBasicMaterial(Object.assign({ color: color }, extra || {})); }
+  var root = new T.Group();
+  function group(parent, x, y, z) { var g = new T.Group(); g.position.set(x || 0, y || 0, z || 0); (parent || root).add(g); return g; }
+  function mesh(parent, geo, m, x, y, z) { var o = new T.Mesh(geo, m); o.position.set(x || 0, y || 0, z || 0); (parent || root).add(o); return o; }
+  function ball(parent, r, m, x, y, z) { return mesh(parent, sphereGeo(r), m, x, y, z); }
+  var shadowMat = basic(0x1d3b2a, { transparent: true, opacity: 0.22, depthWrite: false });
+  function shadow(parent, r, x, z) { var o = mesh(parent, lathe([[0, 0, 0, 1], [r, 0, 0, 1]], 24), shadowMat, x, 0.006, z); o.scale.x = 1; return o; }
+
+  /* ---- the floating island, house, flowers, sun and clouds (the "little home" scene) ---- */
+  var grass = mat(0x9fd990), soil = mat(0xb98a64), wall = mat(0xfff5e4), roof = mat(0x5fb4e0), wood = mat(0x8a6248), glass = mat(0xc4e9fa, { emissive: 0x2a5a70 }), white = mat(0xffffff), gold = mat(0xffc83d, { emissive: 0x5a3d00, roughness: 0.35 });
+  mesh(null, cyl(2.45, 2.45, 0.24, 56), grass, 0, -0.12, 0);
+  mesh(null, cyl(2.43, 1.35, 0.95, 56), soil, 0, -0.71, 0);
+  var house = group(null, -1.15, 0, -0.5);
+  mesh(house, box(1.4, 1, 1.1), wall, 0, 0.5, 0);
+  var R = [[-0.84, 0.98, 0.68], [0.84, 0.98, 0.68], [0.84, 0.98, -0.68], [-0.84, 0.98, -0.68]], apex = [0, 1.72, 0];
+  mesh(house, flatTris([[R[0], R[1], apex], [R[1], R[2], apex], [R[2], R[3], apex], [R[3], R[0], apex], [R[0], R[3], R[2]], [R[0], R[2], R[1]]]), roof);
+  mesh(house, box(0.18, 0.5, 0.18), wall, 0.4, 1.45, -0.18);
+  mesh(house, box(0.48, 0.74, 0.01), mat(0x4a3428), 0, 0.37, 0.552);
+  var door = group(house, -0.24, 0, 0.575);
+  mesh(door, box(0.48, 0.74, 0.04), wood, 0.24, 0.37, 0); ball(door, 0.03, gold, 0.4, 0.37, 0.04);
+  [-0.48, 0.48].forEach(function (x) {
+    mesh(house, box(0.28, 0.28, 0.04), glass, x, 0.6, 0.555); mesh(house, box(0.025, 0.28, 0.02), white, x, 0.6, 0.578); mesh(house, box(0.28, 0.025, 0.02), white, x, 0.6, 0.578);
+  });
+  var petal = mat(0x87ceeb), pollen = mat(0xffe066), petalGeo = sphereGeo(0.04, 8);
+  for (var f = 0; f < 34; f++) {
+    var fa = f * 2.39996, fr = 1.55 + (f % 5) * 0.19, fx = cos(fa) * fr, fz = sin(fa) * fr;
+    if ((fx < -0.3 && fz < 0.4) || (fz > 0.3 && fx > -2 && fx < 2 && fr < 2.15) || (fx > 0.1 && fz > -1.4 && fz < 0.5)) continue;
+    for (var k = 0; k < 5; k++) { var pt = mesh(null, petalGeo, petal, fx + cos(k * 1.2566) * 0.05, 0.035, fz + sin(k * 1.2566) * 0.05); pt.scale.y = 0.5; }
+    ball(null, 0.03, pollen, fx, 0.055, fz);
+  }
+  var sun = group(null), sunMat = basic(0xffe066), rayMat = basic(0xffd34d);
+  ball(sun, 0.34, sunMat);
+  for (var j = 0; j < 10; j++) { var b = j * PI / 5, ray = mesh(sun, cyl(0.001, 0.06, 0.24, 8), rayMat, cos(b) * 0.53, sin(b) * 0.53, 0); ray.rotation.z = b - PI / 2; }
+  var cloudMat = mat(0xffffff, { emissive: 0x555f66 });
+  var clouds = [[-2.4, 2.7, -1.3, 1], [0.1, 3.3, -2.2, 0.8], [2.5, 2.4, -1.2, 0.65]].map(function (p) {
+    var c = group(null, p[0], p[1], p[2]); c.scale.setScalar(p[3]);
+    [[0, 0, 0.3], [0.33, 0.1, 0.36], [0.68, 0, 0.27], [0.35, -0.08, 0.3]].forEach(function (q) { ball(c, q[2], cloudMat, q[0] - 0.34, q[1], 0); });
+    return { g: c, x: p[0] };
+  });
+  var stars = [];
+  var starMat = basic(0xffffff), dot = sphereGeo(0.035, 6);
+  for (var s = 0; s < 90; s++) { var st = mesh(null, dot, starMat, (rnd(s) - 0.5) * 16, 0.8 + rnd(s + 200) * 7, -5 - rnd(s + 400) * 2); stars.push(st); }
+
+  /* ---- button by the door ---- */
+  var BTN = [-0.62, 0, 0.32];
+  var button = group(null, BTN[0], 0, BTN[2]);
+  mesh(button, cyl(0.05, 0.06, 0.24, 12), wood, 0, 0.12, 0); mesh(button, cyl(0.11, 0.11, 0.05, 20), white, 0, 0.26, 0);
+  var cap = mesh(button, cyl(0.075, 0.085, 0.07, 20), mat(0xe0434b, { emissive: 0x400808 }), 0, 0.31, 0);
+
+  /* ---- the tree: leafy at first, then layered pine branches in the same place ---- */
+  var TREE = [0.8, 0, -0.35], TOP = 2.08;
+  var tree = group(null, TREE[0], 0, TREE[2]);
+  mesh(tree, cyl(0.11, 0.17, 0.95, 16), wood, 0, 0.47, 0);
+  var leafy = group(tree, 0, 0.45, 0), leaf = mat(0x6abf73);
+  [[0, 0.95, 0, 0.55], [-0.38, 0.7, 0.05, 0.38], [0.38, 0.7, 0, 0.38], [0, 0.7, 0.3, 0.36], [0, 1.35, 0, 0.36]].forEach(function (p) { ball(leafy, p[3], leaf, p[0], p[1] - 0.2, p[2]); });
+  var TIERS = [[0.34, 0.78, 0.62], [0.68, 0.66, 0.58], [1.0, 0.54, 0.54], [1.3, 0.42, 0.5], [1.58, 0.3, 0.5]];
+  var tiers = TIERS.map(function (d, i) {
+    var g = group(tree, 0, d[0], 0), tris = [], N = 28, rim = [];
+    for (var n = 0; n < N; n++) { var a = n / N * TAU, q = n % 2 ? 0.8 : 1; rim.push([cos(a) * d[1] * q, n % 2 ? 0.07 : -0.03, sin(a) * d[1] * q]); }
+    for (n = 0; n < N; n++) { var p = rim[n], nx = rim[(n + 1) % N]; tris.push([[0, d[2], 0], nx, p]); tris.push([[0, 0.14, 0], p, nx]); }
+    mesh(g, flatTris(tris), mat(i % 2 ? 0x2f8f57 : 0x267a4a, { roughness: 0.9 }));
+    return g;
+  });
+  function treeR(h) { var r = 0.05; TIERS.forEach(function (d) { if (h >= d[0] && h <= d[0] + d[2]) r = max(r, d[1] * (1 - (h - d[0]) / d[2])); }); return r; }
+  function onTree(angle, h, out) { var r = treeR(h) * 0.93 + (out || 0.03); return [TREE[0] + sin(angle) * r, h, TREE[2] + cos(angle) * r]; } // angle 0 faces the camera
+  var sparkMat = basic(0xfff3a0), sparks = [];
+  for (s = 0; s < 36; s++) sparks.push(mesh(null, starGeo(0.06, 0.012), sparkMat));
+
+  /* ---- the two pigs: one smooth skin each, bent by simple joints ---- */
+  var PALS = [{ sky: [135, 206, 235], deep: [78, 166, 214], snout: [178, 226, 247], blush: [255, 170, 197] },
+              { sky: [248, 180, 204], deep: [222, 108, 150], snout: [255, 212, 226], blush: [255, 120, 165] }];
+  var shape = buildPig(0.055, PALS), S = 0.18, FOOT = -1.62, PIV = [0, -1.2, -0.9], NECK = [0, -0.05, 0.15];
+  var HIPS = [[0.53, -0.95, 0.15], [-0.53, -0.95, 0.15], [0.53, -0.95, -0.98], [-0.53, -0.95, -0.98]];
+  var SK = shape.skin, NV = SK.pos.length / 3, wHead = new Float32Array(NV), wLeg = new Float32Array(NV), legOf = new Int8Array(NV);
+  function ell(x, y, z, rx, ry, rz) { var k0 = hyp(x / rx, y / ry, z / rz), k1 = hyp(x / (rx * rx), y / (ry * ry), z / (rz * rz)); return k1 ? k0 * (k0 - 1) / k1 : -1; }
+  for (var v = 0; v < NV; v++) {
+    var x = SK.pos[v * 3], y = SK.pos[v * 3 + 1], z = SK.pos[v * 3 + 2];
+    var leg = (x >= 0 ? 0 : 1) + (z > -0.4 ? 0 : 2), h = HIPS[leg];
+    legOf[v] = leg; wLeg[v] = ease((-0.82 - y) / 0.45) * ease((0.55 - hyp(x - h[0], z - h[2])) / 0.25);
+    var dh = min(ell(x, y - 0.45, z - 0.45, 1.02, 0.92, 0.9), y > 0.9 ? 0 : 9, z > 1.2 ? 0 : 9), db = ell(x, y + 0.45, z + 0.4, 1.02, 0.9, 1.12);
+    wHead[v] = ease(0.5 + (db - dh) / 0.55);
+  }
+  function rotX(p, o, a) { var y = p[1] - o[1], z = p[2] - o[2]; return [p[0], o[1] + y * cos(a) - z * sin(a), o[2] + y * sin(a) + z * cos(a)]; }
+  function headTurn(p, P) { // yaw, pitch and roll around the neck
+    var x = p[0] - NECK[0], y = p[1] - NECK[1], z = p[2] - NECK[2], c = cos(P.roll), s = sin(P.roll), t = x * c - y * s; y = x * s + y * c; x = t;
+    c = cos(P.hx); s = sin(P.hx); t = y * c - z * s; z = y * s + z * c; y = t;
+    c = cos(P.yaw); s = sin(P.yaw); t = x * c + z * s; z = -x * s + z * c; x = t;
+    return [x + NECK[0], y + NECK[1], z + NECK[2]];
+  }
+  function makePig(n) {
+    var g = group(null), tilt = group(g), inner = group(tilt, -PIV[0], -PIV[1], -PIV[2]);
+    g.scale.setScalar(S);
+    var skinM = mat(0xffffff, { vertexColors: true, roughness: 0.6 });
+    var geo = geometry(SK.pos.slice(), SK.nor.slice(), SK.tri, SK.cols[n]);
+    var skinMesh = mesh(inner, geo, skinM); skinMesh.frustumCulled = false;
+    var head = group(inner), eyes = [];
+    function part(parent, d) { mesh(parent, geometry(d.pos, d.nor, d.tri, d.col), skinM); }
+    shape.mouth.forEach(function (d) { part(head, d); });
+    shape.eyes.forEach(function (e) { var o = group(head, 0, e.y, 0), i = group(o, 0, -e.y, 0); e.parts.forEach(function (d) { part(i, d); }); eyes.push(o); });
+    shape.tails[n].forEach(function (d) { part(inner, d); });
+    var shade = shadow(null, 0.26, 0, 0);
+    return { n: n, skin: skinM, g: g, tilt: tilt, head: head, eyes: eyes, geo: geo, shade: shade, last: "" };
+  }
+  var pigs = [makePig(0), makePig(1)];
+  function legPoint(p, i, P) { // rest-space point of leg i after the leg's swing, stretch and lift
+    var h = HIPS[i], q = [p[0], h[1] + (p[1] - h[1]) * P.len[i], p[2]];
+    q = rotX(q, h, P.leg[i]); q[1] += P.lift[i];
+    return q;
+  }
+  function tiltZ(u) { return lerp(-0.9, 0.25, u); }
+  function pigToWorld(P, p) { // a point in the pig's rest space to world space
+    var a = -0.9 * P.u, y = p[1] - PIV[1], z = p[2] - PIV[2];
+    var q = [p[0], PIV[1] - FOOT + y * cos(a) - z * sin(a), tiltZ(P.u) + y * sin(a) + z * cos(a)];
+    var c = cos(P.head), s = sin(P.head);
+    return [P.x + (q[0] * c + q[2] * s) * S, P.y + q[1] * S, P.z + (-q[0] * s + q[2] * c) * S];
+  }
+  function hands(P, up, fwd) { // between the two front trotters
+    var a = legPoint([0.53, FOOT, 0.15], 0, P); a[0] = 0; var w = pigToWorld(P, a);
+    return [w[0] + sin(P.head) * (fwd || 0), w[1] + (up || 0), w[2] + cos(P.head) * (fwd || 0)];
+  }
+  function posePig(pig, P) {
+    pig.g.position.set(P.x, P.y, P.z); pig.g.rotation.y = P.head;
+    pig.g.scale.set(S * (1 + P.squash * 0.06), S * (1 - P.squash * 0.09), S * (1 + P.squash * 0.06));
+    pig.tilt.position.set(0, PIV[1] - FOOT, tiltZ(P.u)); pig.tilt.rotation.x = -0.9 * P.u;
+    pig.eyes.forEach(function (e) { e.scale.y = P.blink; });
+    var o = headTurn([0, 0, 0], P); pig.head.position.set(o[0], o[1], o[2]);
+    var cy = cos(P.yaw), sy = sin(P.yaw), cx = cos(P.hx), sx = sin(P.hx), cz = cos(P.roll), sz = sin(P.roll); // same turn as headTurn, as three.js XYZ angles
+    var m13 = sy * cx, m23 = -sx, m33 = cy * cx, m12 = -cy * sz + sy * sx * cz, m11 = cy * cz + sy * sx * sz;
+    pig.head.rotation.set(Math.atan2(-m23, m33), Math.asin(clamp(m13, -1, 1)), Math.atan2(-m12, m11));
+    var key = [P.leg, P.len, P.lift, P.hx, P.yaw, P.roll].join();
+    if (key !== pig.last) {
+      pig.last = key;
+      var pos = pig.geo.attributes.position, nor = pig.geo.attributes.normal, A = pos.array, N = nor.array;
+      for (var v = 0; v < NV; v++) {
+        var i = v * 3, p = [SK.pos[i], SK.pos[i + 1], SK.pos[i + 2]], q = [SK.nor[i], SK.nor[i + 1], SK.nor[i + 2]], wl = wLeg[v], wh = wHead[v];
+        if (wl > 0) { var l = legOf[v]; p = lerp3(p, legPoint(p, l, P), wl); q = lerp3(q, rotX(q, [0, 0, 0], P.leg[l]), wl); }
+        if (wh > 0) { p = lerp3(p, headTurn(p, P), wh); var t = headTurn([q[0] + NECK[0], q[1] + NECK[1], q[2] + NECK[2]], P); q = lerp3(q, [t[0] - NECK[0], t[1] - NECK[1], t[2] - NECK[2]], wh); }
+        A[i] = p[0]; A[i + 1] = p[1]; A[i + 2] = p[2]; N[i] = q[0]; N[i + 1] = q[1]; N[i + 2] = q[2];
+      }
+      pos.needsUpdate = true; nor.needsUpdate = true;
+    }
+    var floorY = P.ladder ? 0 : max(0, P.y);
+    pig.shade.position.set(P.x, 0.008, P.z); pig.shade.scale.setScalar(clamp(1 - floorY * 1.2, 0.3, 1)); pig.shade.visible = !P.ladder && P.visible;
+    pig.g.visible = P.visible;
+  }
+
+  /* ---- the script: where each pig walks and what it does ---- */
+  var walks = [[], []], faces = [[], []], acts = [[], []];
+  function walk(n, t0, t1, pts) { walks[n].push({ t0: t0, t1: t1, pts: pts }); }
+  function face(n, t, target) { faces[n].push({ t: t, target: target }); } // target: angle, or a point [x, z]
+  function act(n, name, t0, t1, extra) { acts[n].push(Object.assign({ name: name, t0: t0, t1: t1 }, extra || {})); }
+  var T2 = [TREE[0], TREE[2]], CAM = 0;
+
+  /* ---- boxes, what is inside them, and the props ---- */
+  var BOXES = [ // x, z, paper, ribbon, fall time
+    [-0.25, 1.5, 0xd8343f, 0xffd34d, 33.0], [0.3, 1.88, 0x2f8f57, 0xffffff, 33.4], [1.5, 1.62, 0x3f7fd0, 0xffd34d, 33.9],
+    [1.95, 0.8, 0xf3f0ea, 0xd8343f, 34.3], [2.1, -0.15, 0x8e55c7, 0xffd34d, 34.8], [-1.25, 1.0, 0xffb02e, 0x2f8f57, 35.2], [-1.85, 0.6, 0xe56a9f, 0xffffff, 35.6]];
+  var OPEN = [41.2, 42.0, 61.5, 62.4, 63.0, 80.0, 90.0];
+  var boxes = BOXES.map(function (d, i) {
+    var g = group(null, d[0], 0, d[1]), paper = mat(d[2]), rib = mat(d[3], { emissive: 0x221a00 }), inside = mat(0x5a3a2a);
+    mesh(g, box(0.34, 0.02, 0.34), paper, 0, 0.01, 0);
+    [[0, 0.165, 0.34, 0.02], [0, -0.165, 0.34, 0.02], [0.165, 0, 0.02, 0.31], [-0.165, 0, 0.02, 0.31]].forEach(function (w) { mesh(g, box(w[2], 0.24, w[3]), paper, w[0], 0.12, w[1]); });
+    mesh(g, box(0.3, 0.01, 0.3), inside, 0, 0.025, 0);
+    [[0, 0.178, 0.06, 0.005], [0.178, 0, 0.005, 0.06]].forEach(function (w) { mesh(g, box(w[2], 0.24, w[3]), rib, w[0], 0.12, w[1]); });
+    for (var k = 0; k < 6; k++) ball(g, 0.022, rib, (rnd(i * 7 + k) - 0.5) * 0.22, 0.25, 0.179);
+    var lid = group(g, 0, 0.26, 0);
+    mesh(lid, box(0.38, 0.07, 0.38), paper); mesh(lid, box(0.385, 0.075, 0.06), rib); mesh(lid, box(0.06, 0.075, 0.385), rib);
+    [-1, 1].forEach(function (s) { var bow = ball(lid, 0.06, rib, s * 0.06, 0.07, 0); bow.scale.set(1.2, 0.65, 0.6); });
+    ball(lid, 0.035, rib, 0, 0.07, 0);
+    return { g: g, lid: lid, x: d[0], z: d[1], t: d[4], open: OPEN[i], shade: shadow(null, 0.26, d[0], d[1]) };
+  });
+  function boxTop(i) { return [BOXES[i][0], 0.3, BOXES[i][1]]; }
+
+  var items = [];
+  function item(build, steps) { var g = group(null); build(g); items.push({ g: g, steps: steps }); return g; }
+  // step: [time, "hide"] | [time, "at", [x,y,z]] | [time, "hand", pig, up, fwd]
+  function stepPos(st, P) { return st[1] === "at" ? st[2] : st[1] === "hand" ? hands(P[st[2]], st[3], st[4]) : null; }
+
+  var colors = [0xe0434b, 0xffc83d, 0xd9dee8, 0x3f7fd0, 0xe56a9f, 0x8e55c7];
+  var lightMats = [0xfff1c4, 0xff5a5a, 0x5aa8ff, 0x5ee07a, 0xffc83d].map(function (c) { return { c: hex(c), m: basic(c), halo: basic(c, { transparent: true, opacity: 0, depthWrite: false, blending: T.AdditiveBlending }) }; });
+
+  /* the string of lights: a green wire that spirals from the bottom branches to the top, with bulbs */
+  var SPIRAL = [], wire;
+  for (s = 0; s <= 360; s++) { var u = s / 360, hh = 0.46 + u * 1.45, an = -0.6 + u * TAU * 3.5; SPIRAL.push(onTree(an, hh, 0.045)); }
+  (function () {
+    var pos = [], nor = [], idx = [], Rn = 5;
+    SPIRAL.forEach(function (p, i) {
+      var a = SPIRAL[max(0, i - 1)], b = SPIRAL[min(SPIRAL.length - 1, i + 1)], t = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], l = hyp(t[0], t[1], t[2]);
+      t = [t[0] / l, t[1] / l, t[2] / l];
+      var ux = -t[2], uz = t[0], ul = hyp(ux, uz) || 1; ux /= ul; uz /= ul;
+      var w = [t[1] * uz, t[2] * ux - t[0] * uz, -t[1] * ux];
+      for (var k = 0; k <= Rn; k++) { var an = k / Rn * TAU, nx = ux * cos(an) + w[0] * sin(an), ny = w[1] * sin(an), nz = uz * cos(an) + w[2] * sin(an); pos.push(p[0] + nx * 0.009, p[1] + ny * 0.009, p[2] + nz * 0.009); nor.push(nx, ny, nz); }
+      if (i) for (k = 0; k < Rn; k++) { var q = (i - 1) * (Rn + 1) + k, s2 = q + Rn + 1; idx.push(q, q + 1, s2, q + 1, s2 + 1, s2); }
+    });
+    wire = mesh(null, geometry(pos, nor, idx), mat(0x14432a));
+    wire.material.side = T.DoubleSide;
+  })();
+  var bulbs = [];
+  for (s = 4; s <= 356; s += 8) { var L = lightMats[bulbs.length % 5], g0 = group(null, SPIRAL[s][0], SPIRAL[s][1] - 0.02, SPIRAL[s][2]); ball(g0, 0.028, L.m); var halo = ball(g0, 0.07, L.halo); bulbs.push({ g: g0, s: s, halo: halo, i: bulbs.length }); }
+  function coil(g) { var m = mat(0x14432a); for (var k = 0; k < 3; k++) { var pts = []; var r = 0.085 - k * 0.012; for (var q = 0; q < 14; q++) { var a = q / 14 * TAU; var c = ball(g, 0.014, m, cos(a) * r, sin(a) * r, k * 0.02); } ball(g, 0.024, lightMats[k + 1].m, r, 0, k * 0.02); ball(g, 0.024, lightMats[k === 2 ? 0 : k + 3].m, -r, 0.02, k * 0.02); } }
+  var LIGHTS0 = 46.0, LIGHTS1 = 60.0;
+
+  /* ornaments: balls, golden ornaments, small stars and ribbons, carried over three at a time */
+  var TRIPS = [], orn = [];
+  function ornament(g, kind, i) {
+    if (kind === "star") mesh(g, starGeo(0.075, 0.016), gold);
+    else if (kind === "bow") { var m = mat(i % 2 ? 0xd8343f : 0xffc83d, { emissive: 0x2a1500 }); [-1, 1].forEach(function (s) { var a = ball(g, 0.045, m, s * 0.045, 0, 0); a.scale.set(1.25, 0.7, 0.5); var tl = mesh(g, box(0.025, 0.1, 0.012), m, s * 0.025, -0.055, 0); tl.rotation.z = s * 0.45; }); ball(g, 0.025, m); }
+    else if (kind === "gold") { ball(g, 0.06, gold).scale.y = 1.25; mesh(g, cyl(0.02, 0.02, 0.025, 8), white, 0, 0.082, 0); }
+    else { ball(g, 0.062, mat(colors[i % colors.length], { roughness: 0.25, emissive: 0x151008 })); mesh(g, cyl(0.018, 0.018, 0.025, 8), gold, 0, 0.068, 0); }
+  }
+  var KINDS = ["ball", "gold", "ball", "bow", "ball", "star"], NO = 36;
+  var SLOTS = [];
+  for (s = 0; s < NO; s++) { var row = s % 4, hgt = [0.6, 0.93, 1.25, 1.55][row], ang = -1.45 + (Math.floor(s / 4) % 9) * 0.36 + (row % 2) * 0.18 + (s >= 32 ? 1.6 : 0); SLOTS.push(onTree(ang, hgt + (rnd(s) - 0.5) * 0.08, 0.045)); }
+  // trips: each pig fetches from its box, walks to the tree, reaches, hangs, steps back
+  var SIDE = [[[ -0.05, 0.62], [0.2, 0.75], [-0.1, 0.4]], [[1.45, 0.62], [1.68, 0.15], [1.2, 0.82]]], FROM = [[0, 5, 0], [2, 3, 2]];
+  var TRIPT = [62.8, 68.6, 74.4];
+  [0, 1].forEach(function (n) {
+    TRIPT.forEach(function (t0, k) {
+      var bx = BOXES[FROM[n][k]], t = t0 + n * 0.35, at = SIDE[n][k];
+      var grab = bx[0] < -1 ? [bx[0] + 0.45, bx[1] + 0.2] : n ? [bx[0] - 0.12, bx[1] - 0.45] : [bx[0] - 0.3, bx[1] - 0.38];
+      TRIPS.push({ n: n, k: k, t: t, at: at, grab: grab, box: FROM[n][k] });
+    });
+  });
+
+  /* wrapped presents for under the tree */
+  function present(g, w, h, c, rc) { var m = mat(c), r = mat(rc, { emissive: 0x221a00 }); mesh(g, box(w, h, w), m, 0, 0, 0); mesh(g, box(w * 1.02, h * 1.02, w * 0.18), r); mesh(g, box(w * 0.18, h * 1.02, w * 1.02), r); [-1, 1].forEach(function (s) { var b = ball(g, w * 0.16, r, s * w * 0.16, h / 2 + w * 0.07, 0); b.scale.set(1.2, 0.6, 0.6); }); }
+
+  /* the big star */
+  var bigStarMat = mat(0xffd34d, { emissive: 0x6a4a00, roughness: 0.3 });
+  var starHalo = basic(0xffe58a, { transparent: true, opacity: 0, depthWrite: false, blending: T.AdditiveBlending });
+  var STAR_AT = [TREE[0], TOP + 0.13, TREE[2]];
+
+  /* ladder: origin at its feet */
+  var ladder = group(null); ladder.rotation.order = "YXZ";
+  var LL = 2.0;
+  [-0.17, 0.17].forEach(function (x) { mesh(ladder, box(0.05, LL, 0.05), wood, x, LL / 2, 0); });
+  for (s = 1; s <= 8; s++) mesh(ladder, box(0.34, 0.035, 0.07), mat(0xa87b59), 0, s * 0.23, 0);
+  var L_STORE = { p: [-1.15, 0, -1.56], rx: 0.22, ry: 0 }, L_TREE = { p: [0.8, 0, 1.02], rx: -0.47, ry: 0 };
+
+  /* fireworks: crate, rocket, launch spot */
+  var CRATE = [-1.45, 0, 1.55], PAD = [0.95, 0, 2.02];
+  var crate = group(null, CRATE[0], 0, CRATE[2]);
+  mesh(crate, box(0.34, 0.2, 0.26), wood, 0, 0.1, 0);
+  [-0.09, 0.06].forEach(function (x, i) { var r = mesh(crate, cyl(0.035, 0.035, 0.26, 10), mat(i ? 0x3f7fd0 : 0x2f8f57), x, 0.3, 0); mesh(crate, cyl(0.001, 0.05, 0.08, 10), gold, x, 0.47, 0); });
+  mesh(null, cyl(0.14, 0.16, 0.04, 20), mat(0x8d8f99), PAD[0], 0.02, PAD[2]);
+  var rocketMat = mat(0xd8343f);
+  var fuseSpark = group(null); ball(fuseSpark, 0.03, basic(0xfff3a0)); var fuseStar = mesh(fuseSpark, starGeo(0.08, 0.008), basic(0xffb02e));
+
+  /* ================= THE TIMELINE ================= */
+  var B = 0, P1 = 1; // blue, pink
+  var DOOR = [-1.15, 0.45];
+  // 2. out of the house and over to the tree
+  walk(B, 8.4, 12.2, [[-1.15, -0.45], [-1.15, 0.55], [-0.45, 0.75], [0.2, 0.95]]);
+  walk(P1, 10.2, 14.0, [[-1.15, -0.45], [-1.15, 0.65], [-0.6, 1.2], [0.2, 1.42], [0.95, 0.95]]);
+  face(B, 0, 0); face(P1, 0, 0);
+  face(B, 12.2, T2); face(P1, 14.0, T2);
+  act(B, "look", 14.2, 18.0, { pitch: -0.3 });
+  act(P1, "look", 14.2, 16.0, { pitch: -0.35 });
+  act(P1, "happy", 16.0, 20.4); face(P1, 15.8, 0.15); face(P1, 20.2, T2); act(B, "look", 18.0, 20.4, { yaw: 0.75 });
+  act(B, "nod", 20.4, 22.0); act(P1, "nod", 20.6, 22.2);
+  // the tree becomes a Christmas tree (21.8 - 25.4), both watch
+  act(B, "look", 22.2, 25.0, { pitch: -0.3 }); act(P1, "look", 22.4, 25.2, { pitch: -0.3 }); act(P1, "happy", 25.2, 27.2);
+  // 3. the button and the falling boxes
+  walk(B, 25.6, 29.2, [[0.2, 0.95], [-0.15, 0.8], [-0.38, 0.55]]);
+  face(B, 29.2, [BTN[0], BTN[2]]);
+  act(B, "press", 29.6, 31.6);
+  walk(B, 31.8, 33.0, [[-0.38, 0.55], [-0.1, 0.78]]);
+  face(B, 33.0, 0.4); face(P1, 31.0, [-0.62, 0.32]); face(P1, 33.0, 0);
+  act(B, "look", 33.0, 37.0, { pitch: -0.45 }); act(P1, "look", 32.8, 35.8, { pitch: -0.45 }); act(P1, "happy", 35.8, 38.6);
+  walk(B, 37.6, 40.0, [[-0.1, 0.78], [-0.42, 1.12]]);
+  walk(P1, 38.6, 41.4, [[0.95, 0.95], [0.4, 1.32]]);
+  face(B, 40.0, [-0.25, 1.5]); face(P1, 41.4, [0.3, 1.88]);
+  act(B, "bend", 40.4, 42.6); act(P1, "bend", 41.6, 43.4);
+  // 4a. lights: blue walks once around the tree with the string, pink holds the loose end
+  walk(B, 43.6, 46.0, [[-0.42, 1.12], [0.3, 0.9], [0.8, 0.72]]);
+  var ring = []; for (s = 0; s <= 24; s++) { var a0 = s / 24 * TAU; ring.push([TREE[0] + sin(a0) * 0.99, TREE[2] + cos(a0) * 0.99]); }
+  walk(B, 46.4, 59.6, ring);
+  walk(P1, 43.8, 46.2, [[0.4, 1.32], [-0.1, 1.05]]);
+  face(P1, 46.2, T2); face(B, 59.6, T2);
+  act(B, "carry", 42.8, 59.8); act(P1, "carry", 43.6, 59.8);
+  act(P1, "look", 47, 58, { pitch: -0.25 });
+  act(B, "nod", 60.0, 61.4); act(P1, "nod", 60.2, 61.6);
+  // 4b. ornaments
+  var lastAt = [[0.8, 0.72], [-0.1, 1.05]];
+  TRIPS.forEach(function (tr) {
+    var n = tr.n, from = lastAt[n], t = tr.t;
+    walk(n, t - 0.6, t + 1.0, n ? [from, [from[0] * 0.4 + tr.grab[0] * 0.6, max(from[1], tr.grab[1]) + 0.05], tr.grab] : [from, tr.grab]);
+    face(n, t + 1.0, [BOXES[tr.box][0], BOXES[tr.box][1]]);
+    act(n, "bend", t + 1.0, t + 2.0);
+    act(n, "carry", t + 1.6, t + 3.9);
+    walk(n, t + 2.2, t + 3.6, [tr.grab, tr.at]);
+    face(n, t + 3.6, T2);
+    act(n, "reach", t + 3.7, t + 5.0);
+    lastAt[n] = tr.at;
+  });
+  act(B, "look", 80.0, 80.8, { pitch: -0.3 });
+  // 4c. presents: two each
+  var GIFTS = [ // pig, start, from box, place, size, colors
+    [0, 80.6, 5, [0.3, 0.12, 0.22], 0.24, 0xd8343f, 0xffd34d], [1, 80.9, 3, [1.38, 0.1, 0.16], 0.2, 0x3f7fd0, 0xffffff],
+    [0, 85.4, 0, [0.12, 0.08, -0.2], 0.16, 0x2f8f57, 0xffd34d], [1, 85.7, 3, [1.5, 0.11, -0.28], 0.22, 0x8e55c7, 0xffd34d]];
+  var STAND = [[[-0.02, 0.5], [-0.24, -0.02]], [[1.7, 0.45], [1.82, -0.2]]];
+  GIFTS.forEach(function (gf, i) {
+    var n = gf[0], t = gf[1], bx = BOXES[gf[2]], trip = i < 2 ? 0 : 1, stand = STAND[n][trip];
+    var grab = bx[0] < -1 ? [bx[0] + 0.45, bx[1] + 0.15] : bx[0] > 1.6 ? [bx[0] - 0.4, bx[1] + 0.15] : [bx[0] - 0.35, bx[1] - 0.35];
+    var from = lastAt[n];
+    walk(n, t, t + 1.4, [from, grab]); face(n, t + 1.4, [bx[0], bx[1]]);
+    act(n, "bend", t + 1.4, t + 2.3);
+    act(n, "carry", t + 1.9, t + 4.1);
+    walk(n, t + 2.4, t + 3.7, [grab, stand]); face(n, t + 3.7, [gf[3][0], gf[3][2]]);
+    act(n, "bend", t + 3.8, t + 4.6);
+    lastAt[n] = stand;
+    item(function (g) { present(g, gf[4], gf[4] * 0.85, gf[5], gf[6]); }, [[0, "hide"], [t + 1.8, "at", boxTop(gf[2])], [t + 2.1, "hand", n, 0.02, 0.05], [t + 4.15, "at", gf[3]]]);
+  });
+  // 4d. the star: too short!
+  walk(P1, 90.3, 91.8, [lastAt[P1], [1.72, 0.15]]); face(P1, 91.8, [2.1, -0.15]);
+  walk(B, 90.3, 92.4, [lastAt[B], [-0.15, 0.55]]); face(B, 92.4, T2);
+  act(P1, "bend", 91.8, 92.8);
+  walk(P1, 93.0, 94.6, [[1.72, 0.15], [1.35, 0.75], [0.8, 0.82]]); face(P1, 94.6, T2);
+  act(P1, "carry", 92.4, 94.8);
+  act(P1, "jumpstar", 94.9, 100.9);
+  act(P1, "sad", 101.0, 103.4);
+  face(P1, 102.4, [-0.15, 0.55]); face(B, 101.6, [0.8, 0.82]);
+  act(B, "look", 102.0, 103.6, { pitch: -0.1 }); act(B, "idea", 103.6, 105.0);
+  // 5. the ladder behind the house
+  walk(B, 105.0, 109.6, [[-0.15, 0.55], [-0.72, 0.68], [-1.5, 0.3], [-2.17, 0.14], [-2.2, -0.65], [-1.85, -1.5], [-1.15, -1.9]]);
+  face(B, 109.6, [-1.15, -1.5]);
+  act(B, "reach", 109.8, 110.8);
+  act(B, "carry", 110.4, 117.0);
+  walk(B, 111.2, 116.6, [[-1.15, -1.9], [-1.85, -1.5], [-2.2, -0.65], [-2.17, 0.14], [-1.5, 0.3], [-0.72, 0.68], [-0.1, 0.9], [0.42, 1.2]]);
+  face(B, 116.6, [0.8, 1.05]);
+  face(P1, 110.0, T2); walk(P1, 113.6, 115.0, [[0.8, 0.82], [1.3, 1.1]]); face(P1, 115.0, [0.8, 1.0]);
+  act(P1, "happy", 116.6, 118.6);
+  walk(B, 117.4, 118.6, [[0.42, 1.2], [0.36, 0.85]]); face(B, 118.6, [0.8, 0.7]);
+  act(B, "hold", 118.6, 131.4);
+  walk(P1, 119.0, 120.4, [[1.3, 1.1], [1.05, 1.32], [0.8, 1.28]]); face(P1, 120.4, PI);
+  act(P1, "carry", 118.6, 124.6);
+  act(P1, "climb", 120.6, 124.4);
+  act(P1, "place", 124.6, 126.8);
+  act(P1, "climbdown", 128.0, 131.0);
+  walk(P1, 131.2, 133.0, [[0.8, 1.28], [1.25, 1.25], [1.45, 0.95]]); face(P1, 133.0, T2);
+  // the ladder goes back out of the way
+  act(B, "carry", 131.6, 137.4);
+  walk(B, 132.4, 137.0, [[0.36, 0.85], [-0.1, 0.75], [-0.72, 0.68], [-1.5, 0.3], [-2.17, 0.14], [-2.2, -0.65], [-1.85, -1.5], [-1.15, -1.9]]);
+  face(B, 137.0, [-1.15, -1.5]);
+  walk(B, 137.6, 141.8, [[-1.15, -1.9], [-1.85, -1.5], [-2.2, -0.65], [-2.17, 0.14], [-1.5, 0.3], [-0.72, 0.68], [0.2, 1.15]]);
+  face(B, 141.8, T2);
+  act(P1, "look", 133.0, 138, { pitch: -0.35 });
+  // celebrate, then hold the sunset
+  act(B, "happy", 142.0, 144.3); act(P1, "happy", 141.8, 144.4);
+  face(B, 142.0, [1.45, 0.95]); face(P1, 141.8, [0.2, 1.15]);
+  face(B, 144.4, T2); face(P1, 144.6, T2);
+  act(B, "look", 144.6, 156, { pitch: -0.3 }); act(P1, "look", 144.8, 153, { pitch: -0.3 });
+  // 8. pink presses the button: lights!
+  walk(P1, 154.0, 157.6, [[1.45, 0.95], [0.75, 1.05], [-0.05, 0.75], [-0.42, 0.52]]);
+  face(P1, 157.6, [BTN[0], BTN[2]]); face(B, 155.0, [-0.62, 0.32]); face(B, 159.6, T2);
+  act(P1, "press", 158.0, 160.0);
+  var ON = 159.1;
+  walk(P1, 160.2, 162.0, [[-0.42, 0.52], [0.05, 0.85], [1.1, 0.9]]); face(P1, 161.8, T2);
+  act(B, "look", 160.0, 162.4, { pitch: -0.3 }); act(B, "happy", 162.4, 165.6); act(P1, "happy", 162.6, 165.8);
+  // 9. fireworks
+  act(B, "look", 165.8, 167.0, { yaw: -0.6 });
+  walk(B, 167.0, 170.0, [[0.2, 1.15], [-0.5, 1.25], [-1.05, 1.45]]); face(B, 170.0, [CRATE[0], CRATE[2]]);
+  act(B, "bend", 170.1, 171.2); act(B, "carry", 170.8, 174.2);
+  walk(B, 171.6, 174.0, [[-1.05, 1.45], [-0.72, 1.14], [0.05, 1.1], [0.62, 1.42], [0.66, 1.9]]); face(B, 174.0, [PAD[0], PAD[2]]);
+  act(B, "bend", 174.1, 175.4);
+  act(B, "reach", 175.8, 177.0);
+  walk(B, 177.2, 179.0, [[0.66, 1.9], [0.55, 1.35]]); face(B, 179.0, 0.1); face(P1, 176.0, [PAD[0], PAD[2]]); face(P1, 180.4, 0);
+  var LAUNCH = 179.2;
+  act(B, "look", 179.2, 183.0, { pitch: -0.5 }); act(P1, "look", 179.4, 183.2, { pitch: -0.5 });
+  act(B, "happy", 183.2, 187.0); act(P1, "happy", 183.5, 187.3);
+  act(B, "happy", 190.0, 193.0); act(P1, "happy", 190.3, 193.3);
+  var END = 204, TEXT = 188;
+
+  // lights coil: blue carries it round, pink holds the other end
+  item(coil, [[0, "hide"], [41.4, "at", boxTop(0)], [42.9, "hand", B, 0.03, 0.06], [59.8, "hide"]]);
+  item(function (g) { ball(g, 0.035, lightMats[0].m); mesh(g, box(0.02, 0.09, 0.02), mat(0x14432a), 0, -0.05, 0); }, [[0, "hide"], [43.6, "hand", P1, 0.02, 0.05], [59.8, "hide"]]);
+  // ornaments: three per trip
+  var oi = 0;
+  TRIPS.forEach(function (tr) {
+    for (var k = 0; k < 6; k++) {
+      var slot = SLOTS[(tr.k * 12 + tr.n * 6 + k) % NO], kind = KINDS[(k + tr.k + tr.n * 3) % 6], idx = oi++, hang = tr.t + 4.1 + k * 0.13;
+      var off = [(k % 3 - 1) * 0.085, k > 2 ? 0.1 : 0.02];
+      var bt = boxTop(tr.box);
+      item(function (g) { ornament(g, kind, idx); }, [[0, "hide"], [tr.t + 1.2, "at", [bt[0] + off[0], bt[1] - 0.06 + off[1], bt[2]]], [tr.t + 1.75 + k * 0.03, "hand", tr.n, off[1], 0.06, off[0]], [hang, "at", slot]]);
+    }
+  });
+  // the big star
+  var bigStar = item(function (g) { mesh(g, starGeo(0.19, 0.045), bigStarMat); ball(g, 0.27, starHalo); }, [[0, "hide"], [92.2, "at", boxTop(4)], [92.6, "hand", P1, 0.13, 0.04], [126.0, "at", STAR_AT]]);
+  // the firework rocket
+  var rocket = item(function (g) { mesh(g, cyl(0.04, 0.04, 0.24, 12), rocketMat); mesh(g, cyl(0.001, 0.055, 0.1, 12), gold, 0, 0.17, 0); mesh(g, cyl(0.006, 0.006, 0.12, 6), wood, 0, -0.17, 0); }, [[0, "hide"], [170.6, "at", [CRATE[0], 0.34, CRATE[2]]], [171.0, "hand", B, 0.1, 0.05], [174.8, "at", [PAD[0], 0.26, PAD[2]]]]);
+
+  /* ---- walking, facing and poses ---- */
+  walks.forEach(function (list) {
+    list.sort(function (a, b) { return a.t0 - b.t0; });
+    list.forEach(function (w) { w.len = [0]; for (var i = 1; i < w.pts.length; i++) w.len.push(w.len[i - 1] + hyp(w.pts[i][0] - w.pts[i - 1][0], w.pts[i][1] - w.pts[i - 1][1])); w.total = w.len[w.len.length - 1]; });
+    for (var i = 1; i < list.length; i++) { var p = list[i - 1].pts[list[i - 1].pts.length - 1]; list[i].jump = hyp(p[0] - list[i].pts[0][0], p[1] - list[i].pts[0][1]); }
+  });
+  faces.forEach(function (list) { list.sort(function (a, b) { return a.t - b.t; }); });
+  function locate(n, t) {
+    var list = walks[n], done = 0, pos = list[0].pts[0], dir = null, moving = 0;
+    for (var i = 0; i < list.length; i++) {
+      var w = list[i]; if (t < w.t0) break;
+      var f = clamp((t - w.t0) / (w.t1 - w.t0), 0, 1), e = f < 0.15 ? f * f / 0.255 : f > 0.85 ? 1 - (1 - f) * (1 - f) / 0.255 : (f - 0.075) / 0.85, d = e * w.total, k = 1;
+      while (k < w.len.length - 1 && w.len[k] < d) k++;
+      var a = w.pts[k - 1], b = w.pts[k], sl = (w.len[k] - w.len[k - 1]) || 1, q = clamp((d - w.len[k - 1]) / sl, 0, 1);
+      pos = [lerp(a[0], b[0], q), lerp(a[1], b[1], q)];
+      if (t < w.t1) { dir = Math.atan2(b[0] - a[0], b[1] - a[1]); moving = clamp(min(f, 1 - f) / 0.12, 0, 1); }
+      done += d;
+    }
+    return { x: pos[0], z: pos[1], dist: done, dir: dir, moving: moving };
+  }
+  var HZ = 30, headings = [0, 1].map(function (n) {
+    var out = new Float32Array(Math.ceil(END * HZ) + 2), cur = 0;
+    for (var i = 0; i < out.length; i++) {
+      var t = i / HZ, l = locate(n, t), want = l.dir;
+      if (want === null) {
+        var last = null; faces[n].forEach(function (f) { if (f.t <= t) last = f; });
+        var lw = null; walks[n].forEach(function (w) { if (w.t1 <= t) lw = w; });
+        if (last && (!lw || last.t >= lw.t1 - 0.05)) want = Array.isArray(last.target) ? Math.atan2(last.target[0] - l.x, last.target[1] - l.z) : last.target;
+        else want = cur;
+      }
+      var d = Math.atan2(sin(want - cur), cos(want - cur)); cur += clamp(d, -5.5 / HZ, 5.5 / HZ); out[i] = cur;
+    }
+    return out;
+  });
+  function window_(t, a, fade) { return ease((t - a.t0) / fade) * ease((a.t1 - t) / fade); }
+  function ladderTree(h) { return [L_TREE.p[0], h * cos(L_TREE.rx), L_TREE.p[2] + h * sin(L_TREE.rx)]; } // a point h along the leaning ladder
+  function pose(n, t) {
+    var l = locate(n, t), hf = clamp(t * HZ, 0, headings[n].length - 2), hi = Math.floor(hf);
+    var P = { x: l.x, z: l.z, y: 0, head: lerp(headings[n][hi], headings[n][hi + 1], hf - hi), u: 0, leg: [0, 0, 0, 0], len: [1, 1, 1, 1], lift: [0, 0, 0, 0], hx: 0, yaw: 0, roll: 0, squash: 0, blink: 1, ladder: false, visible: t > (n ? 10.0 : 8.2) };
+    var arm = null, armW = 0, armLen = 1;
+    function armPose(a, w, len) { if (w > armW) { arm = a; armW = w; armLen = len || 1.55; } }
+    var breathe = sin(t * 2.2 + n * 2);
+    P.hx = breathe * 0.025; P.roll = sin(t * 0.9 + n) * 0.03;
+    acts[n].forEach(function (a) {
+      if (t < a.t0 - 0.01 || t > a.t1 + (a.name === "climb" ? 4 : 0.01)) return;
+      var w = window_(t, a, 0.4), q = t - a.t0;
+      if (a.name === "look") { P.hx += (a.pitch || 0) * w; P.yaw += (a.yaw || 0) * w; }
+      else if (a.name === "happy") { var hop = abs(sin(q * PI * 1.7)); P.y += hop * 0.17 * w; P.squash += (0.55 - hop) * w * 0.8; P.u = max(P.u, w * 0.85); armPose(-2.3 + sin(q * 11) * 0.3, w, 1.6); P.roll += sin(q * 5.3) * 0.12 * w; P.hx -= 0.1 * w; if (w > 0.5 && hop > 0.6) P.blink = 0.2; }
+      else if (a.name === "nod") P.hx += sin(q * 8) * 0.22 * w;
+      else if (a.name === "bend") { P.hx += 0.5 * w; P.squash += 0.5 * w; P.len[0] = P.len[1] = 1 - 0.1 * w; P.u = max(0, P.u - w); armPose(-0.55, w * 0.9, 1.35); }
+      else if (a.name === "press") { var push = ease((q - 0.7) / 0.3) * ease((1.6 - q) / 0.3); P.u = max(P.u, w); armPose(-1.25 - push * 0.15, w, 1.5 + push * 0.35); P.hx += 0.2 * w; }
+      else if (a.name === "carry") { P.u = max(P.u, w); armPose(-1.35 + sin(l.dist * 30) * 0.04, w, 1.6); }
+      else if (a.name === "reach") { var up = w; P.u = max(P.u, up); armPose(-2.25 + sin(q * 9) * 0.12, up, 1.75); P.hx -= 0.3 * up; P.y += abs(sin(q * 5)) * 0.03 * up; }
+      else if (a.name === "jumpstar") {
+        var jw = window_(t, a, 0.3), c = (q - 0.4) / 1.4, ph = c - Math.floor(c), air = q > 0.4 && c < 4 ? max(0, sin((ph - 0.2) / 0.65 * PI)) * (ph > 0.2 && ph < 0.85 ? 1 : 0) : 0;
+        P.u = max(P.u, jw); P.y += air * (0.3 + 0.04 * Math.floor(c)); P.squash += (ph < 0.2 || ph > 0.85 ? 1 : -0.4) * jw * (q > 0.4 && c < 4 ? 1 : 0);
+        armPose(-2.55 - air * 0.25, jw, 1.6 + air * 0.5); P.hx -= 0.35 * jw; if (air > 0.5) P.blink = 0.15;
+      }
+      else if (a.name === "sad") { P.hx += 0.45 * w; P.squash += 0.45 * w; P.u = max(P.u, w * 0.7); armPose(-0.5, w, 1.2); P.blink = lerp(1, 0.45, w); P.roll += sin(q * 2.5) * 0.08 * w; }
+      else if (a.name === "idea") { P.hx -= 0.25 * w; P.y += max(0, sin(q * PI / 0.5)) * (q < 0.5 ? 0.14 : 0); P.roll += 0.12 * w; }
+      else if (a.name === "hold") { P.u = max(P.u, w); armPose(-1.45, w, 1.7); P.hx -= 0.35 * w * ease((t - 121) / 2) * ease((131 - t) / 2); }
+      else if (a.name === "place") { var pw = window_(t, a, 0.5); armPose(-2.6, pw, 1.9); P.hx -= 0.2 * pw; }
+    });
+    // the ladder climb: up, stay at the top, down
+    if (n === 1 && t > 120.6 && t < 131.0) {
+      var h = keys([[120.6, 0], [121.4, 0.23], [122.2, 0.69], [123.3, 1.15], [124.4, 1.5], [128.0, 1.5], [129.2, 0.92], [130.2, 0.3], [131.0, 0]])(t);
+      var on = ease((t - 120.6) / 0.6) * ease((131.0 - t) / 0.6), lp = ladderTree(h);
+      P.x = lerp(P.x, lp[0], on); P.y = lerp(P.y, lp[1], on); P.z = lerp(P.z, lp[2] + 0.14, on); P.ladder = on > 0.3; P.u = max(P.u, on);
+      var cl = sin(h * 14); P.leg[2] += cl * 0.45 * on; P.leg[3] -= cl * 0.45 * on; P.lift[2] += max(0, cl) * 0.18 * on; P.lift[3] += max(0, -cl) * 0.18 * on;
+      if (arm !== null && t < 124.6) arm += cl * 0.12;
+    }
+    // walking: the feet move by the distance covered, so they don't skate
+    if (l.moving > 0 && !P.ladder) {
+      var phase = l.dist / 0.21 * PI, sw = 0.55 * l.moving;
+      [1, -1, -1, 1].forEach(function (dirn, i) {
+        var s = sin(phase) * dirn; if (P.u > 0.5 && i < 2) return;
+        P.leg[i] += s * sw; P.lift[i] += max(0, cos(phase) * dirn) * 0.22 * l.moving;
+      });
+      P.y += abs(sin(phase)) * 0.022 * l.moving; P.roll += sin(phase) * 0.07 * l.moving;
+    }
+    // standing up on the hind legs: hind legs stay upright, front legs become arms, head stays level
+    if (P.u > 0) {
+      var a9 = 0.9 * P.u; P.leg[2] += a9; P.leg[3] += a9; P.hx += a9 * 0.92;
+      var target = armW > 0 ? lerp(-0.35, arm, armW) : -0.35;
+      var rel = (target + 0.9) * P.u; P.leg[0] += rel; P.leg[1] += rel;
+      P.len[0] = P.len[1] = 1 + (lerp(1, armLen, armW) - 1) * P.u;
+    }
+    var bl = (t + n * 1.3) % 3.7; if (bl > 3.55) P.blink = min(P.blink, 0.1);
+    return P;
+  }
+
+  /* ---- where every carried thing is ---- */
+  function itemPos(it, t, P) {
+    var i = 0; while (i + 1 < it.steps.length && it.steps[i + 1][0] <= t) i++;
+    var st = it.steps[i];
+    function where(s) {
+      var p = stepPos(s, P);
+      if (p && s[1] === "hand" && s[5]) { var h = P[s[2]].head; p = [p[0] + cos(h) * s[5], p[1], p[2] - sin(h) * s[5]]; }
+      return p;
+    }
+    var p = where(st); if (!p) return null;
+    var prev = i && where(it.steps[i - 1]), dur = st[1] === "at" ? 0.55 : 0.35, f = (t - st[0]) / dur;
+    if (prev && f < 1) { p = lerp3(prev, p, ease(f)); p[1] += sin(clamp(f, 0, 1) * PI) * 0.18; }
+    return p;
+  }
+
+  /* ---- the ladder: behind the house, carried upright in blue's hands, or leaning on the tree ---- */
+  function placeLadder(t, P) {
+    var h = hands(P[0]), a = P[0].head;
+    var held = { p: [h[0] + sin(a) * 0.07, 0.06 + P[0].y, h[2] + cos(a) * 0.07], rx: -0.05, ry: a };
+    function mix(u, v, f) { var k = ease(f), d = Math.atan2(sin(v.ry - u.ry), cos(v.ry - u.ry)), p = lerp3(u.p, v.p, k); p[1] += sin(clamp(f, 0, 1) * PI) * 0.05; return { p: p, rx: lerp(u.rx, v.rx, k), ry: u.ry + d * k }; }
+    var s = t < 110.4 ? L_STORE : t < 111.2 ? mix(L_STORE, held, (t - 110.4) / 0.8) : t < 116.4 ? held : t < 118.4 ? mix(held, L_TREE, (t - 116.4) / 2)
+      : t < 131.4 ? L_TREE : t < 132.4 ? mix(L_TREE, held, t - 131.4) : t < 137.0 ? held : t < 138.0 ? mix(held, L_STORE, t - 137.0) : L_STORE;
+    ladder.position.set(s.p[0], s.p[1], s.p[2]); ladder.rotation.set(s.rx, s.ry, 0);
+  }
+
+  /* ---- fireworks ---- */
+  var FW_COLORS = [0xff5a5a, 0x5aa8ff, 0x5ee07a, 0xffc83d, 0xff8cc8];
+  var sparkPts = [];
+  for (s = 0; s < 7; s++) {
+    var g1 = new T.BufferGeometry(); g1.setAttribute("position", new T.Float32BufferAttribute(new Float32Array(220 * 3), 3));
+    var pm = new T.PointsMaterial({ color: 0xffffff, size: 0.16, transparent: true, depthWrite: false, blending: T.AdditiveBlending });
+    var pts = new T.Points(g1, pm); pts.frustumCulled = false; root.add(pts); sparkPts.push(pts);
+  }
+  var flash = new T.PointLight(0xffffff, 0, 12); flash.position.set(0, 3.5, 1); root.add(flash);
+  function fireworks(t) {
+    var BT = LAUNCH + 2.2;
+    sparkPts.forEach(function (p) { p.visible = false; });
+    flash.intensity = 0;
+    if (t < BT) return;
+    var latest = Math.floor((t - BT) / 0.85);
+    for (var b = max(0, latest - 5); b <= latest; b++) {
+      var age = t - BT - b * 0.85 + 0.0, rise = 0.55, col = b === 0 ? 0 : (b % 5);
+      var c = b === 0 ? [PAD[0], 4.1, 1.0] : [(rnd(b) - 0.5) * 4.6, 3.0 + rnd(b + 50) * 1.6, -1.2 + rnd(b + 90) * 1.4];
+      var pts = sparkPts[b % 7], A = pts.geometry.attributes.position.array, hc = hex(FW_COLORS[col]);
+      pts.material.color.setRGB(hc[0], hc[1], hc[2]); pts.visible = true;
+      var q = b === 0 ? 1 : age / rise;
+      for (var i = 0; i < 220; i++) {
+        var x, y, z;
+        if (q < 1) { var tr = max(0, q - (i % 30) * 0.018); x = c[0] * (0.7 + 0.3 * tr) + (rnd(i) - 0.5) * 0.03; y = 0.6 + (c[1] - 0.6) * ease(tr) - (i % 30) * 0.004; z = c[2]; pts.material.opacity = 0.9; pts.material.size = 0.11; }
+        else {
+          var e = age - (b === 0 ? 0 : rise), sp = 1 - Math.exp(-e * 3.2), ph = Math.acos(1 - 2 * (i + 0.5) / 220), th = i * 2.39996, rr = (i % 3 ? 1.05 : 0.7) * sp;
+          var lag = 1 - (i % 4) * 0.06;
+          x = c[0] + sin(ph) * cos(th) * rr * lag; y = c[1] + cos(ph) * rr * lag - e * e * 0.16; z = c[2] + sin(ph) * sin(th) * rr * lag;
+          pts.material.opacity = clamp(1 - (e - 0.7) / 1.5, 0, 1); pts.material.size = 0.19;
+          if (e < 0.35 && b === latest) { flash.color.setRGB(hc[0], hc[1], hc[2]); flash.intensity = (0.35 - e) * 2.4; }
+        }
+        A[i * 3] = x; A[i * 3 + 1] = y; A[i * 3 + 2] = z;
+      }
+      pts.geometry.attributes.position.needsUpdate = true;
+    }
+  }
+
+  /* ---- glow lights ---- */
+  var glows = [[0xff6a5a, 0.55, 0.65, 0.35], [0x5aa8ff, -0.55, 1.0, 0.1], [0x5ee07a, 0.35, 1.45, 0.15], [0xffc83d, 0.0, 0.35, 0.95]].map(function (d) {
+    var p = new T.PointLight(d[0], 0, 2.2); p.decay = 2; p.position.set(TREE[0] + d[1], d[2], TREE[2] + d[3]); root.add(p); return p;
+  });
+  var starLight = new T.PointLight(0xffd870, 0, 2.6); starLight.decay = 2; starLight.position.set(STAR_AT[0], STAR_AT[1], STAR_AT[2] + 0.3); root.add(starLight);
+
+  /* ---- sky: day, afternoon, sunset, night ---- */
+  var SKY = keys([
+    [0, [0.43, 0.76, 0.95, 0.90, 0.97, 1.0]], [38, [0.43, 0.74, 0.94, 0.93, 0.96, 0.97]], [52, [0.48, 0.70, 0.90, 1.0, 0.89, 0.74]],
+    [70, [0.55, 0.62, 0.86, 1.0, 0.76, 0.58]], [96, [0.74, 0.55, 0.76, 1.0, 0.66, 0.48]], [126, [0.45, 0.36, 0.66, 1.0, 0.55, 0.36]],
+    [147, [0.42, 0.33, 0.62, 1.0, 0.52, 0.34]], [153, [0.04, 0.07, 0.2, 0.15, 0.2, 0.42]]]);
+  var LIGHT = keys([ // hemisphere colour, hemisphere strength, sun colour, sun strength
+    [0, [1, 1, 1, 0.75, 1, 1, 0.97, 0.45]], [38, [1, 0.98, 0.95, 0.75, 1, 0.93, 0.8, 0.45]], [70, [1, 0.9, 0.82, 0.7, 1, 0.75, 0.5, 0.5]],
+    [126, [0.95, 0.76, 0.76, 0.66, 1, 0.55, 0.32, 0.55]], [147, [0.92, 0.72, 0.76, 0.64, 1, 0.52, 0.3, 0.52]], [153, [0.82, 0.72, 0.86, 0.68, 0.65, 0.68, 0.95, 0.24]]]);
+  var SUN = keys([[0, [2.3, 3.0, -1.9]], [38, [2.4, 2.8, -1.9]], [70, [2.6, 2.1, -2]], [126, [2.7, 0.85, -2.1]], [147, [2.75, 0.55, -2.2]], [153, [2.9, -1.6, -2.4]]]);
+  var SUNC = keys([[0, [1, 0.9, 0.4]], [70, [1, 0.74, 0.28]], [126, [1, 0.5, 0.25]]]);
+
+  /* ---- camera: [target x, y, z, turn, height angle, width to show, height to show] ---- */
+  var CAMK = keys([
+    [0, [0, 0.8, 0, -0.35, 0.33, 5.4, 4.6]], [3, [0, 0.8, 0, -0.2, 0.3, 5.2, 4.4]], [7.5, [-0.95, 0.5, 0.1, 0.08, 0.2, 2.1, 2.0]], [11, [-0.8, 0.45, 0.35, 0.1, 0.22, 2.3, 2.0]],
+    [15, [0.45, 0.7, 0.4, 0.0, 0.22, 2.7, 2.5]], [16.6, [0.55, 0.45, 0.75, 0.0, 0.18, 1.9, 1.6]], [21, [0.55, 0.45, 0.75, 0.05, 0.18, 1.9, 1.6]],
+    [22.4, [0.75, 1.05, 0.0, 0.0, 0.2, 2.6, 2.7]], [25.6, [0.75, 1.0, 0.1, 0.0, 0.2, 2.7, 2.7]], [29.4, [-0.5, 0.35, 0.45, -0.7, 0.3, 1.6, 1.3]], [31.4, [-0.5, 0.35, 0.45, -0.7, 0.3, 1.6, 1.3]],
+    [33.2, [0.2, 0.9, 0.5, 0.0, 0.36, 4.6, 3.8]], [37.6, [0.2, 0.7, 0.6, 0.0, 0.4, 4.4, 3.2]], [41, [0.0, 0.35, 1.3, -0.1, 0.45, 2.2, 1.6]], [43.4, [0.05, 0.35, 1.3, -0.1, 0.45, 2.3, 1.7]],
+    [46.5, [0.7, 0.85, 0.1, 0.0, 0.36, 3.1, 2.7]], [60, [0.7, 0.9, 0.1, 0.0, 0.36, 3.0, 2.7]], [63.5, [0.6, 0.75, 0.5, -0.12, 0.36, 3.3, 2.5]], [79, [0.7, 0.75, 0.5, 0.12, 0.34, 3.2, 2.5]],
+    [82, [0.7, 0.6, 0.45, 0.0, 0.42, 3.5, 2.4]], [89, [0.75, 0.6, 0.4, 0.0, 0.42, 3.4, 2.4]], [93, [1.3, 0.7, 0.6, 0.1, 0.25, 2.4, 2.3]],
+    [95, [0.8, 1.15, 0.4, 0.45, 0.12, 2.0, 2.6]], [100.6, [0.8, 1.15, 0.4, 0.4, 0.12, 2.0, 2.6]], [101.8, [0.75, 0.5, 0.8, 0.15, 0.18, 1.3, 1.2]], [103, [0.75, 0.5, 0.8, 0.15, 0.18, 1.3, 1.2]],
+    [104.4, [-0.1, 0.5, 0.6, -0.1, 0.2, 1.5, 1.4]], [106.5, [-1.5, 0.4, 0.1, -1.0, 0.5, 2.6, 2.1]], [109.6, [-1.25, 0.7, -1.6, -2.55, 0.35, 2.3, 2.2]], [111.6, [-1.6, 0.8, -1.4, -2.0, 0.38, 2.6, 2.4]],
+    [114.2, [-1.4, 0.7, 0.1, -0.7, 0.4, 3.0, 2.6]], [117.5, [0.7, 0.9, 0.5, 0.5, 0.22, 2.7, 2.7]], [121, [0.75, 1.1, 0.4, 0.95, 0.14, 2.4, 2.8]], [123.8, [0.8, 1.6, 0.2, 0.75, 0.16, 2.0, 2.3]],
+    [127, [0.8, 1.9, 0.0, 0.45, 0.1, 1.7, 1.9]], [128.4, [0.75, 1.2, 0.4, 0.45, 0.18, 2.6, 2.9]], [132.5, [0.5, 0.9, 0.4, 0.1, 0.3, 3.4, 2.8]], [136, [-1.1, 0.7, -0.4, -0.8, 0.5, 3.8, 3.2]],
+    [141.5, [0.7, 0.75, 0.6, 0.05, 0.22, 2.6, 2.3]], [144.4, [0.7, 0.8, 0.6, 0.05, 0.22, 2.6, 2.4]], [148, [0.45, 1.0, 0.1, 0.0, 0.24, 4.2, 3.6]], [153.4, [0.45, 1.0, 0.1, 0.0, 0.24, 4.2, 3.6]],
+    [157.6, [-0.4, 0.4, 0.45, -0.7, 0.28, 1.8, 1.5]], [159.0, [-0.4, 0.4, 0.45, -0.7, 0.28, 1.8, 1.5]], [160.4, [0.7, 1.05, -0.1, 0.0, 0.18, 2.4, 2.7]], [162.4, [0.6, 0.9, 0.2, 0.0, 0.18, 2.8, 2.6]], [166, [0.4, 0.8, 0.5, 0.0, 0.22, 3.2, 2.6]],
+    [170.5, [-1.0, 0.45, 1.4, -0.3, 0.28, 2.0, 1.6]], [172, [-0.5, 0.45, 1.6, -0.2, 0.28, 2.4, 1.8]], [175, [0.7, 0.4, 1.9, 0.15, 0.25, 1.8, 1.5]], [179.2, [0.5, 0.6, 1.6, 0.1, 0.2, 2.5, 2.2]],
+    [180.6, [0.8, 2.6, 1.0, 0.0, 0.06, 3.4, 4.4]], [182.6, [0.5, 2.4, 0.4, 0.0, 0.08, 5.2, 5.6]], [187, [0.1, 1.5, 0.2, -0.12, 0.2, 5.4, 5.6]], [204, [0, 1.65, 0, 0.12, 0.2, 6.4, 6.8]]]);
+
+  /* ================= one frame ================= */
+  function update(time) {
+    var t = min(time, END);
+    var P = [pose(0, t), pose(1, t)];
+    pigs.forEach(function (pig, n) { posePig(pig, P[n]); });
+    // house door, button
+    door.rotation.y = -1.9 * ease((t - 6.4) / 1.3) * ease((16 - t) / 1.2);
+    cap.position.y = 0.31 - 0.04 * max(ease((t - 30.35) / 0.15) * ease((31.1 - t) / 0.2), ease((t - 158.75) / 0.15) * ease((159.5 - t) / 0.2));
+    // tree change
+    var m = ease((t - 21.8) / 3.4), leafS = 1 - ease(m * 1.6);
+    leafy.visible = leafS > 0.01; leafy.scale.setScalar(max(0.001, leafS));
+    tiers.forEach(function (g, i) { var k = ease(m * 2.2 - i * 0.24); g.visible = k > 0.01; g.scale.setScalar(max(0.001, k * (1 + sin(k * PI) * 0.15))); g.rotation.y = (1 - k) * 2; });
+    sparks.forEach(function (sp, i) {
+      var burst = null;
+      if (t > 21.8 && t < 26) burst = [TREE[0] + cos(i * 0.9 + t * 2.4) * (0.95 - (i % 3) * 0.1), 0.2 + ((i * 0.057 + (t - 21.8) * 0.45) % 1) * 2.1, TREE[2] + sin(i * 0.9 + t * 2.4) * 0.95, ease((t - 21.8) / 0.5) * ease((26 - t) / 0.8)];
+      else if (t > 126.4 && t < 130) { var e = t - 126.4, a = i / 36 * TAU; burst = [STAR_AT[0] + cos(a) * e * (0.35 + (i % 3) * 0.12), STAR_AT[1] + sin(a) * e * (0.35 + (i % 3) * 0.12) - e * e * 0.05, STAR_AT[2] + 0.1, clamp(1 - e / 2.6, 0, 1)]; }
+      sp.visible = !!burst; if (burst) { sp.position.set(burst[0], burst[1], burst[2]); sp.scale.setScalar(max(0.001, burst[3] * (0.5 + 0.5 * abs(sin(t * 7 + i))))); sp.rotation.z = t * 3 + i; }
+    });
+    // boxes falling, bouncing, opening
+    boxes.forEach(function (bx, i) {
+      var q = t - bx.t, show = q > 0, y = 0, rx = 0, rz = 0;
+      if (show) {
+        var fall = 1.25;
+        if (q < fall) { var f = q / fall; y = 4.6 * (1 - f * f); rx = (1 - f) * (3 + i % 3); rz = (1 - f) * (i % 2 ? 2.5 : -2.5); }
+        else { var e = q - fall; y = e < 0.45 ? sin(e / 0.45 * PI) * 0.26 : e < 0.7 ? sin((e - 0.45) / 0.25 * PI) * 0.07 : 0; }
+      }
+      bx.g.visible = show; bx.g.position.set(bx.x, y, bx.z); bx.g.rotation.set(rx, rnd(i) * 0.5 - 0.25, rz);
+      bx.shade.visible = show; bx.shade.scale.setScalar(clamp(1 - y / 4, 0.15, 1));
+      var o = ease((t - bx.open) / 0.7), side = bx.x < 0 ? -1 : 1;
+      bx.lid.position.set(side * o * 0.27, 0.26 + sin(o * PI) * 0.45 - o * 0.19, -o * 0.02); bx.lid.rotation.z = -side * o * 1.25;
+    });
+    placeLadder(t, P);
+    // carried and placed things
+    items.forEach(function (it) { var p = itemPos(it, t, P); it.g.visible = !!p; if (p) it.g.position.set(p[0], p[1], p[2]); });
+    bigStar.rotation.y = t < 126 ? sin(t * 2) * 0.12 : 0;
+    bigStar.scale.setScalar(1 + (t > 126 && t < 127.4 ? sin((t - 126) / 1.4 * PI) * 0.35 : 0));
+    rocket.visible = rocket.visible && t < LAUNCH;
+    fuseSpark.visible = t > 176.4 && t < LAUNCH; if (fuseSpark.visible) { var fk = (t - 176.4) / (LAUNCH - 176.4); fuseSpark.position.set(PAD[0] + 0.02, 0.14 - 0.06 * fk, PAD[2] + 0.07 - 0.02 * fk); fuseStar.rotation.z = t * 25; fuseStar.scale.setScalar(0.6 + 0.6 * abs(sin(t * 31))); }
+    // the lights go around the tree, then wait to be switched on
+    var grow = clamp((t - LIGHTS0) / (LIGHTS1 - LIGHTS0), 0, 1), seg = Math.floor(grow * 360);
+    wire.visible = seg > 0; wire.geometry.setDrawRange(0, seg * 30);
+    var on = ease((t - ON) / 1.2);
+    bulbs.forEach(function (bb) { bb.g.visible = bb.s <= seg; var tw = 0.75 + 0.25 * sin(t * 3 + bb.i * 1.7); bb.halo.visible = on > 0.02; bb.halo.scale.setScalar(0.7 + tw * 0.5 * on); });
+    lightMats.forEach(function (L, i) { var k = lerp(0.5, 1, on); L.m.color.setRGB(L.c[0] * k, L.c[1] * k, L.c[2] * k); L.halo.opacity = 0.3 * on * (0.8 + 0.2 * sin(t * 2.5 + i)); });
+    glows.forEach(function (p, i) { p.intensity = on * (0.55 + 0.12 * sin(t * 3 + i * 2)); });
+    var sg = ease((t - ON - 0.4) / 1.2);
+    starHalo.opacity = sg * (0.2 + 0.05 * sin(t * 3)); starLight.intensity = sg * 0.8; bigStarMat.emissive.setRGB(0.42 + sg * 0.55, 0.29 + sg * 0.45, sg * 0.1);
+    // sky
+    var sky = SKY(t), lt = LIGHT(t), sp = SUN(t), sc = SUNC(t), night = ease((t - 148) / 5);
+    sun.position.set(sp[0], sp[1], sp[2]); sun.rotation.z = t * 0.15; sun.visible = sp[1] > -0.8;
+    sunMat.color.setRGB(sc[0], sc[1], sc[2]); rayMat.color.setRGB(sc[0], sc[1] * 0.9, sc[2] * 0.8);
+    clouds.forEach(function (c, i) { c.g.position.x = c.x + sin(t * 0.12 + i * 2) * 0.25; });
+    var warm = ease((t - 50) / 70);
+    cloudMat.color.setRGB(lerp(1, 1, warm) * lerp(1, 0.35, night), lerp(1, 0.82, warm) * lerp(1, 0.45, night), lerp(1, 0.78, warm) * lerp(1, 0.75, night));
+    cloudMat.emissive.setRGB(lerp(0.33, 0.05, night), lerp(0.37, 0.07, night), lerp(0.4, 0.16, night));
+    stars.forEach(function (st, i) { st.visible = night > 0.05; st.scale.setScalar(max(0.001, night * (0.5 + 0.5 * abs(sin(time * 1.4 + i))))); });
+    shadowMat.opacity = lerp(0.22, 0.14, night);
+    pigs[0].skin.emissive.setRGB(0.02 * night, 0.05 * night, 0.06 * night); pigs[1].skin.emissive.setRGB(0.16 * night, 0.04 * night, 0.03 * night);
+    fireworks(time);
+    // camera
+    var c = CAMK(t);
+    var txt = ease((time - TEXT) / 1.4);
+    return {
+      pigs: P, target: [c[0], c[1], c[2]], yaw: c[3], pitch: c[4], wide: c[5], tall: c[6],
+      sky: sky, hemi: [lt[0], lt[1], lt[2]], hemiI: lt[3], dir: [lt[4], lt[5], lt[6]], dirI: lt[7], text: txt
+    };
+  }
+  return { root: root, update: update, end: END, info: { locate: locate, pose: pose, boxes: BOXES, tree: TREE } };
+}
+
+/* ---------- Music written scene by scene: public-domain carols and small original cues, synthesised here ---------- */
+function makeScore() {
+  var ev = [];
+  function add(t, ins, m, d, v) { ev.push({ t: t, i: ins, m: m, d: d, v: v }); }
+  var NOTE = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+  function midi(n) { var m = /^([A-G])(#?)(\d)$/.exec(n); return 12 * (+m[3] + 1) + NOTE[m[1]] + (m[2] ? 1 : 0); }
+  // tune: "note:beats ...", r is a rest
+  function tune(t0, bpm, ins, vol, text, shift, end) {
+    var t = t0, b = 60 / bpm;
+    text.trim().split(/\s+/).forEach(function (w) { var p = w.split(":"), d = +p[1] * b; if (p[0] !== "r" && t < (end || 999)) add(t, ins, midi(p[0]) + (shift || 0), d, vol); t += d; });
+  }
+  var CH = { C: [48, 60, 64, 67], G: [43, 59, 62, 67], F: [41, 60, 65, 69], Am: [45, 60, 64, 69], Dm: [50, 62, 65, 69], D7: [50, 60, 66, 69], Em: [52, 59, 64, 67], G7: [43, 59, 65, 67] };
+  // chords: "name:beats ...", played as a soft bed, a waltz, a bouncing bass or rolled harp notes
+  function comp(t0, bpm, style, text, vol, end) {
+    var t = t0, b = 60 / bpm;
+    text.trim().split(/\s+/).forEach(function (w) {
+      var p = w.split(":"), c = CH[p[0]], n = +p[1], d = n * b, k;
+      if (t < (end || 999)) {
+        if (style === "bed") { c.slice(1).forEach(function (m) { add(t, "strings", m, d, vol); }); add(t, "bass", c[0], d, vol * 2.6); }
+        else if (style === "waltz") { add(t, "bass", c[0], d * 0.9, vol * 3); for (k = 1; k < n; k++) c.slice(1).forEach(function (m) { add(t + k * b, "piano", m, b, vol * 0.9); }); }
+        else if (style === "bounce") for (k = 0; k < n; k++) { if (k % 2) c.slice(1).forEach(function (m) { add(t + k * b, "pizz", m, b * 0.5, vol); }); else add(t + k * b, "pizz", c[0], b * 0.6, vol * 3); }
+        else for (k = 0; k < n * 2; k++) add(t + k * b / 2, "harp", c[1 + k % 3] + (k % 6 > 2 ? 12 : 0), b, vol * 1.6);
+      }
+      t += d;
+    });
+  }
+  function bells(t0, t1, bpm, vol) { for (var k = 0, t = t0; t < t1; k++, t = t0 + k * 30 / bpm) add(t, "sleigh", 0, 0.2, k % 2 ? vol * 0.5 : vol); }
+  function sweep(t, from, count, gap, vol) { var scale = [0, 2, 4, 7, 9]; for (var k = 0; k < count; k++) add(t + k * gap, "harp", from + 12 * Math.floor(k / 5) + scale[k % 5], 0.7, vol); }
+  function chime(t, vol) { [84, 88, 91, 96].forEach(function (m, k) { add(t + k * 0.07, "celesta", m, 1.6, vol); }); }
+
+  /* 1. Morning: the door opens and they walk to the tree (Joy to the World, gentle) */
+  comp(1.0, 76, "bed", "C:4 F:2 C:2 F:2 G:2 C:4", 0.022);
+  tune(1.0, 76, "celesta", 0.15, "C5:1 B4:.75 A4:.25 G4:1.5 F4:.5 E4:1 D4:1 C4:1.5 G4:.5 A4:1.5 A4:.5 B4:1.5 B4:.5 C5:3", 12);
+  add(6.5, "creak", 0, 0.9, 0.05);
+  comp(15.8, 120, "bounce", "C:4 G:4 C:2", 0.06); // pink jumps for joy
+  tune(15.8, 120, "celesta", 0.13, "G4:.5 C5:.5 E5:.5 G5:.5 E5:1 G5:1 F5:.5 D5:.5 B4:.5 D5:.5 G5:2 C6:2", 0);
+
+  /* 2. The tree turns into a Christmas tree: magic */
+  comp(21.6, 70, "bed", "Am:2 F:2 G:2", 0.026);
+  sweep(21.8, 60, 15, 0.13, 0.09); sweep(23.8, 65, 15, 0.1, 0.08); chime(25.4, 0.11);
+
+  /* 3. The button, and presents rain down (Jingle Bells) */
+  add(30.4, "tick", 76, 0.1, 0.25); chime(30.55, 0.08);
+  [33.0, 33.4, 33.9, 34.3, 34.8, 35.2, 35.6].forEach(function (f, i) { add(f, "slide", 92 - i, 1.2, 0.035); add(f + 1.25, "drum", 45 + i % 3 * 2, 0.3, 0.2); add(f + 1.27, "pizz", 72 + i * 2, 0.3, 0.14); });
+  comp(31.6, 144, "bounce", "C:4 C:4 C:4 C:4 F:4 C:4 D7:4 G:4", 0.055, 44);
+  tune(31.6, 144, "celesta", 0.14, "E5:1 E5:1 E5:2 E5:1 E5:1 E5:2 E5:1 G5:1 C5:1 D5:1 E5:4 F5:1 F5:1 F5:1.5 F5:.5 F5:1 E5:1 E5:1 E5:.5 E5:.5 E5:1 D5:1 D5:1 E5:1 D5:2 G5:2", 0, 44);
+  bells(31.6, 44, 144, 0.05);
+
+  /* 4. Stringing the lights (O Christmas Tree, a warm piano waltz) */
+  comp(44.2, 92, "waltz", "C:1 C:3 C:3 G:3 C:3 C:3 C:3 G:3 C:3", 0.03);
+  tune(44.2, 92, "piano", 0.2, "G4:1 C5:.75 C5:.25 C5:1 D5:1 E5:.75 E5:.25 E5:1.5 E5:.5 D5:.5 E5:.5 F5:1 B4:1 D5:1 C5:1 r:1 G4:1 C5:.75 C5:.25 C5:1 D5:1 E5:.75 E5:.25 E5:1.5 E5:.5 D5:.5 E5:.5 F5:1 B4:1 D5:1 C5:2", 0);
+
+  /* 5. Hanging ornaments and presents (Deck the Halls) */
+  var deck = "G5:1.5 F5:.5 E5:1 D5:1 C5:1 D5:1 E5:1 C5:1 D5:.5 E5:.5 F5:.5 D5:.5 E5:1.5 D5:.5 C5:1 B4:1 C5:2 ";
+  var deckB = "D5:1.5 E5:.5 F5:1 D5:1 E5:1.5 F5:.5 G5:1 D5:1 E5:.5 F#5:.5 G5:1 A5:.5 B5:.5 C6:1 B5:1 A5:1 G5:2 ";
+  tune(62.4, 112, "celesta", 0.12, deck + deck + deckB + deck, 0, 89.5);
+  comp(62.4, 112, "bounce", "C:4 C:4 G:2 C:2 G:2 C:2 C:4 C:4 G:2 C:2 G:2 C:2 G:4 C:2 G:2 C:2 D7:2 G:4 C:4 C:4 G:2 C:2 G:2 C:2", 0.045, 89.5);
+  bells(62.4, 89.5, 112, 0.025);
+
+  /* 6. Too short for the star: tiptoes, boings, a little sigh, then an idea */
+  tune(90.4, 100, "pizz", 0.16, "C4:.5 E4:.5 G4:.5 E4:.5 D4:.5 F4:.5 A4:.5 F4:.5", 0, 95);
+  [96.0, 97.4, 98.8, 100.2].forEach(function (t, i) { add(t - 0.35, "boing", 58 + i * 2, 0.5, 0.13); add(t - 0.3, "pizz", 72 + i * 2, 0.3, 0.14); add(t + 0.45, "drum", 48, 0.2, 0.1); });
+  comp(101.0, 60, "bed", "Am:1.5 Em:1.5", 0.03);
+  tune(101.1, 80, "strings", 0.07, "E5:1 D#5:1 D5:1.6", 0);
+  chime(103.7, 0.13);
+
+  /* 7. Fetching the ladder: a sneaky little march */
+  for (var i = 0; i < 25; i++) add(105.2 + i * 0.6, "tick", i % 2 ? 79 : 84, 0.08, 0.07);
+  tune(105.2, 100, "pizz", 0.2, "C3:1 G3:1 C3:1 G3:1 F3:1 C4:1 G3:1 D4:1 C3:1 G3:1 C3:1 G3:1 F3:1 C4:1 G3:1 D4:1 C3:1 G3:1 C3:1 G3:1 F3:1 G3:1 C3:2", 0, 119);
+  tune(107.6, 100, "celesta", 0.09, "E5:.5 G5:.5 r:1 E5:.5 G5:.5 r:1 F5:.5 A5:.5 r:1 G5:.5 B5:.5 r:1 E5:.5 G5:.5 r:1 C6:1", 0, 119);
+
+  /* 8. Climbing up, one note per step, and the star goes on */
+  comp(119.4, 36, "bed", "F:2 G:2", 0.028);
+  [60, 62, 64, 65, 67, 69, 71, 72, 74, 76].forEach(function (m, k) { add(120.7 + k * 0.45, "harp", m, 0.6, 0.12); add(120.7 + k * 0.45, "celesta", m + 12, 0.5, 0.05); });
+  sweep(125.3, 67, 10, 0.07, 0.09); chime(126.0, 0.16); chime(126.5, 0.09);
+  comp(126.1, 92, "bed", "C:4 F:2 G:2 C:4 F:2 G:2 C:4", 0.028, 140);
+  tune(126.6, 92, "celesta", 0.11, "G5:1 C6:1 B5:.5 A5:.5 G5:1 A5:1 F5:1 G5:2 E5:1 G5:1 C6:1 E6:1 D6:1 B5:1 C6:2", 0, 140);
+
+  /* 9. Sunset, night, and the lights come on (Silent Night, slow) */
+  var night = "G4:1.5 A4:.5 G4:1 E4:3 G4:1.5 A4:.5 G4:1 E4:3 D5:2 D5:1 B4:3 C5:2 C5:1 G4:3 A4:2 A4:1 C5:1.5 B4:.5 A4:1 G4:1.5 A4:.5 G4:1 E4:3 A4:2 A4:1 C5:1.5 B4:.5 A4:1 G4:1.5 A4:.5 G4:1 E4:3";
+  tune(141.0, 76, "piano", 0.22, night, 12);
+  comp(141.0, 76, "bed", "C:6 C:6 G:6 C:6 F:6 C:6 F:6 C:6", 0.024);
+  comp(141.0, 76, "harp", "C:6 C:6 G:6 C:6 F:6 C:6 F:6 C:6", 0.022);
+  add(158.75, "tick", 76, 0.1, 0.22); sweep(159.0, 72, 10, 0.08, 0.08); chime(159.8, 0.12);
+
+  /* 10. Fireworks and Merry Christmas (We Wish You a Merry Christmas) */
+  add(176.4, "fuse", 0, 2.8, 0.05); add(179.2, "slide", 70, -2.2, 0.08);
+  for (var k = 0; k < 24; k++) { var t = 181.4 + k * 0.85; add(t, "boom", 0, 1.1, k ? 0.16 : 0.3); add(t + 0.25, "crackle", 0, 0.8, 0.045); }
+  var wish = "D4:1 G4:1 G4:.5 A4:.5 G4:.5 F#4:.5 E4:1 E4:1 E4:1 A4:1 A4:.5 B4:.5 A4:.5 G4:.5 F#4:1 D4:1 D4:1 B4:1 B4:.5 C5:.5 B4:.5 A4:.5 G4:1 E4:1 D4:.5 D4:.5 E4:1 A4:1 F#4:1 G4:3";
+  tune(182.0, 138, "celesta", 0.14, wish + " " + wish, 12, 203);
+  tune(182.0, 138, "strings", 0.05, wish + " " + wish, 0, 203);
+  var wc = "G:1 G:3 C:3 A:3 D:3 B:3 C:3 A:3 G:3".replace("A:3 D:3 B:3 C:3 A:3", "Am:3 D7:3 Em:3 C:3 D7:3");
+  comp(182.0, 138, "waltz", wc + " " + wc, 0.035, 201);
+  bells(182.0, 202, 138, 0.04);
+  [48, 60, 64, 67, 72].forEach(function (m) { add(203, "strings", m, 4, 0.04); }); chime(203, 0.14); chime(203.6, 0.08);
+  add(187.2, "swell", 0, 1.4, 0.07); chime(188.3, 0.16);
+  return ev.sort(function (a, b) { return a.t - b.t; });
+}
+
+function makeMusic(ctx, out) {
+  var rate = ctx.sampleRate, hz = function (m) { return 440 * Math.pow(2, (m - 69) / 12); };
+  function noiseBuffer(sec, decay, seed) {
+    var buf = ctx.createBuffer(1, Math.floor(rate * sec), rate), d = buf.getChannelData(0);
+    for (var i = 0; i < d.length; i++) { seed = (seed * 16807) % 2147483647; d[i] = (seed / 1073741824 - 1) * Math.pow(1 - i / d.length, decay); }
+    return buf;
+  }
+  var noise = noiseBuffer(3, 0, 7), room = ctx.createConvolver(), wet = ctx.createGain(); // a soft hall
+  room.buffer = noiseBuffer(2.4, 3, 99); wet.gain.value = 0.55; room.connect(wet); wet.connect(out);
+  function env(t, peak, attack, hold, release, dry) {
+    var g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(peak, t + attack);
+    g.gain.setValueAtTime(peak, t + attack + hold); g.gain.exponentialRampToValueAtTime(0.0001, t + attack + hold + release);
+    g.connect(out); if (!dry) g.connect(room); return g;
+  }
+  function osc(type, f, t, stop, to) { var o = ctx.createOscillator(); o.type = type; o.frequency.setValueAtTime(f, t); o.connect(to); o.start(t); o.stop(stop); return o; }
+  function filter(type, f, to) { var x = ctx.createBiquadFilter(); x.type = type; x.frequency.value = f; x.connect(to); return x; }
+  function hiss(t, len, to) { var s = ctx.createBufferSource(); s.buffer = noise; s.connect(to); s.start(t); s.stop(t + len); }
+  var PLAY = {
+    piano: function (t, m, d, v) { var f = hz(m), r = Math.max(1.2, d + 0.6); [[1, 1, r], [2, 0.3, r * 0.6], [3, 0.12, r * 0.35], [4, 0.05, r * 0.25]].forEach(function (p) { osc("sine", f * p[0], t, t + p[2] + 0.1, env(t, v * p[1], 0.012, 0, p[2])); }); },
+    celesta: function (t, m, d, v) { var f = hz(m), r = d + 0.9; osc("sine", f, t, t + r + 0.1, env(t, v, 0.006, 0, r)); osc("sine", f * 4, t, t + 0.4, env(t, v * 0.12, 0.004, 0, 0.3)); },
+    harp: function (t, m, d, v) { osc("triangle", hz(m), t, t + 1.5, filter("lowpass", 2600, env(t, v, 0.008, 0, 1.3))); },
+    pizz: function (t, m, d, v) { osc("triangle", hz(m), t, t + 0.4, filter("lowpass", 1700, env(t, v, 0.006, 0, 0.3))); },
+    bass: function (t, m, d, v) { osc("sine", hz(m), t, t + d + 0.6, env(t, v, 0.06, d * 0.5, d * 0.5 + 0.3, true)); },
+    strings: function (t, m, d, v) {
+      var a = Math.min(0.5, d * 0.4), g = filter("lowpass", 1500, env(t, v, a, Math.max(0, d - a), 0.9));
+      [-9, 9].forEach(function (c) { var o = osc("sawtooth", hz(m), t, t + d + 1, g); o.detune.value = c; });
+    },
+    sleigh: function (t, m, d, v) { [6200, 8800].forEach(function (f) { var x = filter("bandpass", f, env(t, v, 0.004, 0.01, 0.13, true)); x.Q.value = 5; hiss(t, 0.2, x); }); },
+    tick: function (t, m, d, v) { osc("sine", hz(m), t, t + 0.12, env(t, v, 0.002, 0, 0.08)); },
+    drum: function (t, m, d, v) { var o = osc("sine", hz(m + 12), t, t + 0.35, env(t, v, 0.005, 0, 0.3)); o.frequency.exponentialRampToValueAtTime(hz(m - 5), t + 0.2); },
+    boing: function (t, m, d, v) { var o = osc("triangle", hz(m), t, t + d + 0.1, env(t, v, 0.02, 0, d)); o.frequency.exponentialRampToValueAtTime(hz(m + 14), t + d * 0.7); },
+    slide: function (t, m, d, v) { var len = Math.abs(d), o = osc("sine", hz(m), t, t + len + 0.1, env(t, v, len * 0.3, 0, len * 0.7)); o.frequency.exponentialRampToValueAtTime(hz(m - d * 9), t + len); },
+    creak: function (t, m, d, v) { var o = osc("sawtooth", 110, t, t + d + 0.1, filter("bandpass", 700, env(t, v, 0.1, 0, d))); o.frequency.linearRampToValueAtTime(190, t + d); },
+    boom: function (t, m, d, v) { hiss(t, d, filter("lowpass", 240, env(t, v * 2.2, 0.01, 0, d))); },
+    crackle: function (t, m, d, v) { for (var k = 0; k < 7; k++) { var at = t + k * d / 7 + (k * k % 5) * 0.02; hiss(at, 0.05, filter("highpass", 3500, env(at, v, 0.002, 0, 0.04))); } },
+    fuse: function (t, m, d, v) { hiss(t, d, filter("highpass", 5000, env(t, v, 0.2, d - 0.4, 0.2, true))); },
+    swell: function (t, m, d, v) { hiss(t, d + 1.2, filter("highpass", 4000, env(t, v, d, 0, 1.1))); }
+  };
+  var score = makeScore(), i = 0;
+  return {
+    seek: function (t) { i = 0; while (i < score.length && score[i].t < t - 0.05) i++; },
+    play: function (until, t, now) { while (i < score.length && score[i].t < until) { var e = score[i++]; PLAY[e.i](now + 0.05 + Math.max(0, e.t - t), e.m, e.d, e.v); } }
+  };
+}
+
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var load = $("load");
+  function fail(m) { load.style.display = "flex"; load.textContent = m; }
+  if (!window.THREE) return fail("The 3D library didn't load. Check your connection and reload.");
+  setTimeout(function () {
+    var T = THREE, renderer;
+    try { renderer = new T.WebGLRenderer({ antialias: true, alpha: true }); } catch (e) { return fail("This browser can't show 3D (WebGL is off)."); }
+    var stage = $("stage"); stage.appendChild(renderer.domElement);
+    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    var scene = new T.Scene(), camera = new T.PerspectiveCamera(35, 1, 0.1, 100);
+    var film = makeFilm(T, buildPig); scene.add(film.root);
+    var dot = document.createElement("canvas"); dot.width = dot.height = 32;
+    var g = dot.getContext("2d"), gr = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+    gr.addColorStop(0, "#fff"); gr.addColorStop(0.45, "#fff"); gr.addColorStop(1, "rgba(255,255,255,0)"); g.fillStyle = gr; g.fillRect(0, 0, 32, 32);
+    var tex = new T.CanvasTexture(dot);
+    film.root.traverse(function (o) { if (o.isPoints) { o.material.map = tex; o.material.needsUpdate = true; } });
+    var hemi = new T.HemisphereLight(0xffffff, 0xffffff, 0.7), dir = new T.DirectionalLight(0xffffff, 0.4);
+    dir.position.set(3, 5, 4); scene.add(hemi, dir);
+    function size() { var w = window.innerWidth, h = window.innerHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+    window.addEventListener("resize", size); size();
+    var t = 0, playing = false, last = null, dragging = false, seek = $("seek"), title = $("title"), play = $("play");
+    function css(a) { return "rgb(" + a.map(function (v) { return Math.round(v * 255); }).join(",") + ")"; }
+    function draw() {
+      var f = film.update(t), half = Math.tan(35 * Math.PI / 360);
+      var d = Math.max(f.tall / 2 / half, f.wide / 2 / half / camera.aspect) * 1.05, cp = Math.cos(f.pitch);
+      camera.position.set(f.target[0] + d * Math.sin(f.yaw) * cp, f.target[1] + d * Math.sin(f.pitch), f.target[2] + d * Math.cos(f.yaw) * cp);
+      camera.lookAt(f.target[0], f.target[1], f.target[2]);
+      stage.style.background = "linear-gradient(" + css(f.sky.slice(0, 3)) + "," + css(f.sky.slice(3)) + " 75%)";
+      hemi.color.setRGB(f.hemi[0], f.hemi[1], f.hemi[2]); hemi.groundColor.setRGB(f.hemi[0] * 0.61, f.hemi[1] * 0.79, f.hemi[2] * 0.88); hemi.intensity = f.hemiI;
+      dir.color.setRGB(f.dir[0], f.dir[1], f.dir[2]); dir.intensity = f.dirI;
+      var k = f.text, pop = 0.3 + 0.7 * k + Math.sin(k * Math.PI) * 0.18 + (k >= 1 ? Math.sin(t * 2.4) * 0.02 : 0);
+      title.style.opacity = k; title.style.transform = "scale(" + pop + ")";
+      title.style.textShadow = "0 0 " + (14 + 10 * Math.sin(t * 3)) + "px rgba(255,190,60," + (0.9 * k) + "),0 4px 0 #7d141b";
+      renderer.render(scene, camera);
+      if (!dragging) seek.value = Math.min(t, film.end);
+      var s = Math.floor(Math.min(t, film.end)); $("clock").textContent = Math.floor(s / 60) + ":" + ("0" + s % 60).slice(-2);
+    }
+    var intro = window.parent !== window && location.hash === "#intro", sent = false;
+    function tell(m) { window.parent.postMessage({ psstIntro: m }, location.origin); }
+    function frame(now) {
+      if (intro && !sent && t >= film.end + 2) { sent = true; tell("end"); }
+      if (playing && !dragging && last !== null) t += Math.min(0.1, (now - last) / 1000);
+      last = now; draw(); play_music(); requestAnimationFrame(frame);
+    }
+    function label() { play.textContent = playing ? "Pause" : "Play"; }
+    var Audio = window.AudioContext || window.webkitAudioContext, ctx = null, music = null, bus = null, sound = false;
+    function hush() { if (bus) bus.disconnect(); bus = music = null; } // drops every note already queued
+    function play_music() {
+      if (!sound || !playing || dragging) { if (music) hush(); return; }
+      if (!music) {
+        bus = ctx.createDynamicsCompressor(); var vol = ctx.createGain(); vol.gain.value = 0.8; bus.connect(vol); vol.connect(ctx.destination);
+        music = makeMusic(ctx, bus); music.seek(t);
+      }
+      music.play(t + 0.35, t, ctx.currentTime);
+    }
+    function setSound(on) {
+      sound = !!(on && Audio);
+      if (sound) { ctx = ctx || new Audio(); ctx.resume(); }
+      hush(); $("sound").textContent = sound ? "🔊" : "🔇";
+    }
+    function start() { $("begin").style.display = "none"; }
+    $("sound").onclick = function () { setSound(!sound); };
+    $("begin").onclick = function () { start(); t = 0; playing = true; setSound(true); label(); };
+    play.onclick = function () { start(); playing = !playing; if (ctx) ctx.resume(); hush(); label(); };
+    $("again").onclick = function () { start(); t = 0; playing = true; hush(); label(); };
+    seek.addEventListener("input", function () { start(); dragging = true; t = +seek.value; hush(); });
+    seek.addEventListener("change", function () { dragging = false; });
+    var hot = window.claude && window.claude.hot;
+    if (hot && hot.snapshot) hot.snapshot(function () { return { t: t, playing: playing }; });
+    if (hot && hot.data && typeof hot.data.t === "number") { t = hot.data.t; playing = hot.data.playing; }
+    else $("begin").style.display = "block";
+    label();
+    load.style.display = "none";
+    if (intro) {
+      document.documentElement.className = "intro"; t = 0; playing = true;
+      try { ctx = window.parent.__psstAudio || null; } catch (e) {}
+      setSound(true); tell("ready");
+    }
+    requestAnimationFrame(frame);
+  }, 60);
+})();
+</script></body></html>

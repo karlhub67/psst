@@ -411,7 +411,10 @@ async function resolveRef(env: Env, user: UserRow | null, rawRef: string): Promi
   try { ref = decodeURIComponent(rawRef); } catch { return null; }
   if (ref.startsWith("r_")) {
     const g = await env.DB.prepare("SELECT * FROM gifts WHERE access_hash = ?").bind(await hmacHex(env.SESSION_SECRET, "access:" + ref)).first<GiftRow>();
-    return g ? { gift: g, role: "recipient" } : null;
+    if (g) return { gift: g, role: "recipient" };
+    // Extra links made when the owner saves a gift.
+    const x = await env.DB.prepare("SELECT g.* FROM gift_links l JOIN gifts g ON g.id = l.gift_id WHERE l.h = ?").bind(await hmacHex(env.SESSION_SECRET, "access:" + ref)).first<GiftRow>();
+    return x ? { gift: x, role: "recipient" } : null;
   }
   if (ref.startsWith("s_")) {
     const g = await env.DB.prepare("SELECT * FROM gifts WHERE sender_hash = ?").bind(await hmacHex(env.SESSION_SECRET, "sender:" + ref)).first<GiftRow>();
@@ -951,7 +954,7 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
           }
         }
         // The category is part of the card, so it stays hidden until the card is unlocked.
-        return json({ role, owner, kind: gift.kind, design: gift.design, category: passwordRequired || locked ? "" : gift.category, status: gift.status, closed: !!gift.closed, passwordRequired, password, locked, attemptsLeft }, 200, hdr);
+        return json({ role, owner, intro: (gift as GiftRow & { intro?: string }).intro ?? "", kind: gift.kind, design: gift.design, category: passwordRequired || locked ? "" : gift.category, status: gift.status, closed: !!gift.closed, passwordRequired, password, locked, attemptsLeft }, 200, hdr);
       }
 
       if (action === "unlock" && method === "POST") {
@@ -1624,7 +1627,7 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       if (!isOwner(env, user)) throw new HttpError(404, "Not found.");
       await rateLimit(env, req, "owner", 240, 60);
       const K = env.APP_ENCRYPTION_KEY;
-      type OwnerRow = { id: string; kind: string; design: string; category: string; delivery: string; status: string; created_at: number; title_enc: string; message_enc: string; hint_enc: string; pages_enc: string };
+      type OwnerRow = { id: string; kind: string; design: string; category: string; delivery: string; status: string; created_at: number; title_enc: string; message_enc: string; hint_enc: string; pages_enc: string; intro: string };
       type StoredPages = { pages: { t: string; c: number; l?: string; m: unknown[] }[]; cover?: { c: number }; end?: { t: string; x: string; c: number } };
       const readPages = async (g: OwnerRow): Promise<StoredPages | null> => {
         if (g.kind !== "ultimate" || !g.pages_enc) return null;
@@ -1637,12 +1640,12 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
         const sp = await readPages(g);
         return {
           id: g.id, kind: g.kind, design: g.design, category: g.category, delivery: g.delivery, status: g.status, createdAt: g.created_at,
-          title: await decrypt(K, g.title_enc), message: await decrypt(K, g.message_enc), hint: await decrypt(K, g.hint_enc),
+          intro: g.intro, title: await decrypt(K, g.title_enc), message: await decrypt(K, g.message_enc), hint: await decrypt(K, g.hint_enc),
           pages: sp ? sp.pages.map((pg) => ({ text: pg.t, files: Array.isArray(pg.m) ? pg.m.length : 0 })) : null,
           end: sp?.end ? { title: sp.end.t, text: sp.end.x } : null,
         };
       };
-      const COLS = "id,kind,design,category,delivery,status,created_at,title_enc,message_enc,hint_enc,pages_enc";
+      const COLS = "id,kind,design,category,delivery,status,created_at,title_enc,message_enc,hint_enc,pages_enc,intro";
 
       if (p === "/api/owner/gifts" && method === "GET") {
         const off = Math.min(5000, Math.max(0, Math.floor(Number(url.searchParams.get("offset")) || 0)));
@@ -1689,10 +1692,14 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
             }
             pagesEnc = await encrypt(K, JSON.stringify({ v: 2, pages: sp.pages, cover: sp.cover ?? { c: 0 }, end: sp.end ?? { t: "", x: "", c: 3 } }));
           }
+          const intro = b.intro === undefined ? g.intro : b.intro === "christmas" ? "christmas" : "";
+          await env.DB.prepare("UPDATE gifts SET intro=? WHERE id=?").bind(intro, g.id).run();
+          const token = randomToken("r", 24);
+          await env.DB.prepare("INSERT INTO gift_links(h,gift_id) VALUES(?,?)").bind(await hmacHex(env.SESSION_SECRET, "access:" + token), g.id).run();
           await env.DB.prepare("UPDATE gifts SET title_enc=?, message_enc=?, hint_enc=?, category=?, design=?, pages_enc=? WHERE id=?")
             .bind(await encrypt(K, title), await encrypt(K, message), await encrypt(K, hint), category, design, pagesEnc, g.id).run();
           const fresh = await env.DB.prepare(`SELECT ${COLS} FROM gifts WHERE id = ?`).bind(g.id).first<OwnerRow>();
-          return json(await detail(fresh as OwnerRow));
+          return json({ ...(await detail(fresh as OwnerRow)), newPath: `/gift/${token}` });
         }
       }
       throw new HttpError(404, "Not found.");
