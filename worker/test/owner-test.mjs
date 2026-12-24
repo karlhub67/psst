@@ -114,10 +114,7 @@ r = await call("GET", "/api/owner/gifts", null, owner); assert.equal(r.b.items.l
 // logging out ends the owner session
 await call("POST", "/api/auth/logout", {}, owner);
 assert.equal((await call("GET", "/api/owner/gifts", null, owner)).s, 404);
-// the setup check answers yes/no only, and pasted secrets with stray spaces still work
-r = await call("GET", "/api/auth/owner/status", null, "", { ...env, RESEND_API_KEY: "" });
-assert.equal(r.s, 200); assert.equal(r.b.RESEND_API_KEY, false); assert.equal(r.b.ready, false);
-assert.ok(!/example\.test|itsyocarl67|re_test/.test(JSON.stringify(r.b)));
+// pasted secrets with stray spaces still work
 r = await call("POST", "/api/auth/login", { username: "itsyocarl67", password: "itsyocarl67" }, "", { ...env, OWNER_PASSWORD: "itsyocarl67\n" });
 assert.equal(r.s, 200); assert.equal(r.b.needCode, true);
 console.log("owner tests passed");

@@ -534,20 +534,6 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
       const token = await newSession(env, row.id);
       return json({ ok: true }, 200, { "set-cookie": sessionCookie(token, SESSION_MS / 1000) });
     }
-    // TEMPORARY setup check (remove once the owner login works): yes/no answers only, never a secret's value.
-    if (p === "/api/auth/owner/status" && method === "GET") {
-      await rateLimit(env, req, "owner-status", 20, 900);
-      const name = (env.OWNER_USERNAME ?? "").trim().toLowerCase();
-      const row = name ? await env.DB.prepare("SELECT id FROM users WHERE username_lc = ?").bind(name).first<{ id: string }>() : null;
-      return json({
-        OWNER_USERNAME: !!name,
-        OWNER_PASSWORD_10_OR_MORE: (env.OWNER_PASSWORD?.trim().length ?? 0) >= 10,
-        OWNER_EMAIL: !!env.OWNER_EMAIL?.trim(),
-        RESEND_API_KEY: !!env.RESEND_API_KEY?.trim(),
-        usernameUsedByNormalAccount: !!row && row.id !== OWNER_ID,
-        ready: ownerReady(env),
-      });
-    }
     // Step 2 of the owner login: the emailed code. Five tries, ten minutes, one use.
     if (p === "/api/auth/owner/verify" && method === "POST") {
       if (!ownerReady(env)) throw new HttpError(404, "Not found.");
