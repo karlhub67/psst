@@ -1,0 +1,14 @@
+# Secrets for Psst!  Copy to .dev.vars for LOCAL development only (never commit .dev.vars).
+# On Cloudflare, enter these as Worker secrets. Make each value random, 32+ characters:
+#   openssl rand -base64 32      (or any password generator)
+# A value shorter than 16 characters makes the server refuse to start on purpose.
+APP_ENCRYPTION_KEY=replace-me
+SEARCH_HMAC_KEY=replace-me
+SESSION_SECRET=replace-me
+# Optional: lets you read user reports at /api/admin/reports. Leave "replace-me" to switch it off.
+ADMIN_ACCESS_SECRET=replace-me
+# Optional: owner account (log in, then confirm with a code emailed to you; can read and edit every gift). Set all four or none.
+# OWNER_USERNAME=your-owner-username
+# OWNER_PASSWORD=a-long-password-of-your-own   (10+ characters)
+# OWNER_EMAIL=you@example.com                  (where the login code goes; never shown on the site)
+# RESEND_API_KEY=re_xxxxxxxx                   (free key from resend.com, used to send that email)
