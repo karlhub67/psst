@@ -1,25 +1,41 @@
 @import "tailwindcss";
+/* Fonts: Dancing Script for the PSST! brand and expressive touches, Playfair Display for headings, DM Sans for the interface and body text.
+   Only the latin files load for English text. Kaushan Script is only used for the handwriting on the 3D gift's letters. */
+@import "@fontsource-variable/dancing-script/wght.css";
+@import "@fontsource-variable/playfair-display/wght.css";
+@import "@fontsource-variable/playfair-display/wght-italic.css";
+@import "@fontsource-variable/dm-sans/wght.css";
+@import "@fontsource/kaushan-script/latin-400.css";
+@import "@fontsource/kaushan-script/latin-ext-400.css";
 
+/* Soft Romantic Minimalist.  Warm ivory #FFF9F2 (cream) · blush pink #F7E5EF (blush-100) · dusty rose #C36A8D (blush-500) ·
+   deep berry #A52E65 (blush-700) · soft lavender #EEE7F7 (lilac-100) · dark charcoal #39333A (ink).
+   Dusty rose is for icons and accents; deep berry carries text and filled buttons (it passes contrast on white and ivory). */
 @theme {
-  --color-blush-50: #fff5f9;
-  --color-blush-100: #fde7f0;
-  --color-blush-300: #f7b2cd;
-  --color-blush-500: #d94f8d;
-  --color-blush-700: #a52d68;
-  --color-lilac-100: #efe7fb;
-  --color-lilac-300: #cdb7f0;
-  --color-lilac-500: #7f5fc4;
-  --color-cream: #fffaf3;
-  --color-ink: #3b2a3f;
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-display: ui-serif, Georgia, "Times New Roman", serif;
-  --font-script: "Segoe Script", "Bradley Hand", "Brush Script MT", cursive;
+  --color-blush-50: #fdf6fa;
+  --color-blush-100: #f7e5ef;
+  --color-blush-300: #e6bad0;
+  --color-blush-500: #c36a8d;
+  --color-blush-700: #a52e65;
+  --color-lilac-100: #eee7f7;
+  --color-lilac-300: #d3c5ea;
+  --color-lilac-500: #7b5ec0;
+  --color-cream: #fff9f2;
+  --color-ink: #39333a;
+  --font-sans: "DM Sans Variable", "DM Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Playfair Display Variable", "Playfair Display", ui-serif, Georgia, "Times New Roman", serif;
+  --font-script: "Dancing Script Variable", "Dancing Script", "Segoe Script", "Bradley Hand", cursive;
+  --shadow-card: 0 1px 2px rgb(165 46 101 / .05), 0 10px 28px -14px rgb(165 46 101 / .18);
+  --shadow-lift: 0 2px 4px rgb(165 46 101 / .06), 0 16px 34px -14px rgb(165 46 101 / .26);
 }
 
-html { background: var(--color-cream); color: var(--color-ink); font-family: var(--font-sans); scroll-behavior: smooth; }
+html { font-synthesis: none; background: var(--color-cream); color: var(--color-ink); font-family: var(--font-sans); scroll-behavior: smooth; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
 body { min-height: 100dvh; background:
-  radial-gradient(60rem 30rem at 10% -5%, #fde7f0 0%, transparent 60%),
-  radial-gradient(50rem 30rem at 100% 0%, #efe7fb 0%, transparent 60%), var(--color-cream); }
+  radial-gradient(52rem 26rem at 6% -8%, rgb(247 229 239 / .85) 0%, transparent 62%),
+  radial-gradient(44rem 26rem at 100% -4%, rgb(238 231 247 / .7) 0%, transparent 62%), var(--color-cream); }
+::selection { background: var(--color-blush-100); color: var(--color-blush-700); }
+/* A small uppercase line, used under the logo and for quiet labels. */
+.eyebrow { font-size: .625rem; font-weight: 500; letter-spacing: .16em; text-transform: uppercase; }
 
 @keyframes float { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-10px) } }
 @keyframes twinkle { 0%,100% { opacity: .35; transform: scale(.8) } 50% { opacity: 1; transform: scale(1.15) } }
@@ -100,3 +116,46 @@ button:not(:disabled):active, .press:active { transform: scale(.94); opacity: .7
 .a-sheet { animation: sheet-up .25s ease-out backwards; }
 @keyframes nudge-up { 0%, 100% { transform: translateY(0); opacity: .5 } 50% { transform: translateY(-5px); opacity: 1 } }
 .a-nudge { animation: nudge-up 1.6s ease-in-out infinite; }
+
+/* ---- Dark mode (Settings > Appearance): pure black and white ----
+   The colour tokens flip first, so every pink/lilac/cream class turns black or white by itself: pages and cards are black, text, icons
+   and filled buttons are white (their label turns black). The rules below handle what a token swap can't: every border, ring and
+   outline is white, shadows and tints go away, pictures lose their colour, and the few places that need a special look. */
+html[data-theme="mono"] {
+  color-scheme: dark;
+  --color-cream: #000; --color-ink: #fff; --color-white: #000;
+  --color-blush-50: #000; --color-blush-100: #000; --color-blush-300: #fff; --color-blush-500: #fff; --color-blush-700: #fff;
+  --color-lilac-100: #000; --color-lilac-300: #fff; --color-lilac-500: #fff;
+}
+html[data-theme="mono"] body { background: #000; }
+/* White strokes on every corner and edge (cards, fields, buttons, dividers, rings, focus outlines). */
+html[data-theme="mono"] *, html[data-theme="mono"] ::before, html[data-theme="mono"] ::after { border-color: #fff !important; --tw-ring-color: #fff !important; --tw-shadow-color: transparent !important; outline-color: #fff; }
+html[data-theme="mono"] [role="dialog"] { border: 2px solid #fff; }
+html[data-theme="mono"] [class*="bg-ink/"] { background-color: rgb(0 0 0 / .75) !important; }   /* the dimmer behind pop-ups */
+/* Selected and current items: a white pill with black text. */
+html[data-theme="mono"] [role="tab"][aria-selected="true"] { background: #fff !important; color: #000 !important; }
+html[data-theme="mono"] nav a[aria-current="page"] { background: #000 !important; color: #fff !important; box-shadow: none; }
+/* Bottom bar: a white pill with black icons. Its number badge is black on the white pill. */
+html[data-theme="mono"] nav ul { background: #fff; }
+html[data-theme="mono"] .badge-nav { background: #000 !important; color: #fff !important; }
+html[data-theme="mono"] .badge-list { background: #fff !important; color: #000 !important; }
+/* Colour accents (errors, warnings, stars) become plain white; errors stay bold. */
+html[data-theme="mono"] [class*="text-red-"], html[data-theme="mono"] [class*="text-amber-"] { color: #fff !important; }
+html[data-theme="mono"] [class*="text-red-"] { font-weight: 700; }
+html[data-theme="mono"] [class*="bg-amber-"], html[data-theme="mono"] [class*="bg-red-"]:not(.badge-nav):not(.badge-list) { background-color: #000 !important; }
+/* Pictures and art lose their colour. The letter paper stays a pale sheet, so its text is black on it. */
+html[data-theme="mono"] img, html[data-theme="mono"] [style*="filter"], html[data-theme="mono"] [style*="letter.webp"] { filter: grayscale(1) !important; }
+html[data-theme="mono"] .letter-paper { --color-ink: #000; --color-blush-700: #000; --color-blush-500: #000; --color-blush-300: #555; --color-lilac-100: #ddd; }
+
+/* Ultimate Gift: the round song cover turns while the song plays, and the "tap to play" button pulses. */
+@keyframes spin-slow { to { transform: rotate(360deg) } }
+@keyframes soft-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(255, 255, 255, .75) } 50% { box-shadow: 0 0 0 8px rgba(255, 255, 255, 0) } }
+.a-spin { animation: spin-slow 8s linear infinite; }
+.a-pulse { animation: soft-pulse 1.6s ease-out infinite; }
+
+/* The 3D gift: black and white in dark mode, like the pictures. */
+html[data-theme="mono"] canvas.gift-canvas { filter: grayscale(1); }
+
+/* The gift fades in after its full-screen animation. */
+@keyframes intro-in { from { opacity: 0 } to { opacity: 1 } }
+.a-intro-in { animation: intro-in 1.5s ease both }

@@ -27,11 +27,11 @@ function List() {
                 <Avatar seed={c.id} className="h-14 w-14" />
                 <span className="min-w-0 flex-1">
                   <span className={`block truncate ${unread ? "font-bold" : "font-medium"}`}>{c.name}</span>
-                  <span className={`block truncate text-sm ${unread ? "font-semibold text-ink" : "text-ink/60"}`}>{c.last}</span>
+                  <span className={`block truncate text-sm ${unread ? "font-semibold text-ink" : "text-ink/70"}`}>{c.last}</span>
                 </span>
-                <span className="flex flex-col items-end gap-1.5 text-xs text-ink/60">
+                <span className="flex flex-col items-end gap-1.5 text-xs text-ink/70">
                   <span className={unread ? "font-semibold text-ink" : ""}>{listTime(c.time)}</span>
-                  {unread ? <span role="img" aria-label={`${c.unread} unread`} className="h-3 w-3 rounded-full bg-blush-500" /> : <span className="h-3 w-3" />}
+                  {unread ? <span role="img" aria-label={`${c.unread} unread`} className="badge-list grid h-5 min-w-5 place-items-center rounded-full bg-red-500 px-1 text-[11px] font-bold leading-none text-white">{c.unread > 9 ? "9+" : c.unread}</span> : <span className="h-5" />}
                 </span>
               </Link>
             </li>

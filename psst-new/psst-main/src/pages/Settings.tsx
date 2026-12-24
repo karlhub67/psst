@@ -3,6 +3,7 @@ import PageBar from "../components/PageBar";
 import { Button, ButtonLink, Card, Modal, TextField, Toggle } from "../components/ui";
 import { api, ApiError, clearMe, refreshMe, useSession } from "../lib/api";
 import { clearDraft } from "../lib/draft";
+import { getTheme, setTheme } from "../lib/theme";
 import { Link, navigate } from "../lib/router";
 
 const legal = [
@@ -39,6 +40,7 @@ export default function Settings() {
   const [pw, setPw] = useState("");
   const [code, setCode] = useState("");
   const [err, setErr] = useState("");
+  const [mono, setMono] = useState(() => getTheme() === "mono");
   const logout = async () => { try { await api("/api/auth/logout", { method: "POST" }); } catch { /* ignore */ } clearDraft(); clearMe(); navigate("/"); };
   const newCode = async () => {
     setErr("");
@@ -75,13 +77,19 @@ export default function Settings() {
         )}
       </Section>
 
+      <Section title="Appearance">
+        <Toggle label="Dark mode" hint="Pure black and white" checked={mono} onChange={(v) => { setMono(v); setTheme(v ? "mono" : "light"); }} />
+      </Section>
+
       <Section title="Go to"><LinkList items={shortcuts} /></Section>
+
+      {me?.isOwner && <Section title="Owner"><LinkList items={[{ to: "/owner", label: "All gifts (view and edit)" }]} /></Section>}
 
       {me && (
         <>
           <Section title="Privacy">
             <Toggle label="Hide my social links from everyone" checked={!me.showLinks} onChange={toggleLinks} />
-            <p className="mt-2 text-xs text-ink/60">You can delete your messages yourself.</p>
+            <p className="mt-2 text-xs text-ink/70">You can delete your messages yourself.</p>
           </Section>
           <Section title="Account recovery">
             <p className="text-sm text-ink/70">Your backup if you lose your password.</p>
@@ -92,7 +100,7 @@ export default function Settings() {
 
       <Section title="Terms and policies"><LinkList items={legal} /></Section>
 
-      {me && <Section title="Danger zone"><Button variant="danger" onClick={() => setModal("delete")}>Delete my account</Button></Section>}
+      {me && !me.isOwner && <Section title="Danger zone"><Button variant="danger" onClick={() => setModal("delete")}>Delete my account</Button></Section>}
 
       {modal === "recovery" && (
         <Modal title="New recovery code" onClose={close}>

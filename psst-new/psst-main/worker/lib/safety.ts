@@ -11,12 +11,15 @@ const LEET: Record<string, string> = { "0": "o", "1": "i", "3": "e", "4": "a", "
 const STRONG = [
   "fuck", "shit", "bitch", "cunt", "nigga", "nigger", "faggot", "pussy", "whore", "slut", "porn", "blowjob", "handjob", "dildo",
   "masturbat", "pedophil", "kantot", "putang", "tangina", "pekpek", "burat", "jakol", "bullshit", "motherfuck",
+  "nigg", "asshole", "dickhead", "bastard", "cumshot", "jizz", "bukkake", "gangbang", "threesome", "orgy", "deepthroat",
+  "porno", "pornhub", "xvideos", "xnxx", "rule34", "shemale", "wetback", "towelhead",
+  "bayag", "libog", "iyot", "hindot", "salsal", "puki",
 ];
 /** Words that are only blocked as a whole word (they appear inside normal words otherwise). */
 const WEAK = new Set([
   "ass", "dick", "cock", "sex", "sexy", "nude", "nudes", "naked", "tits", "boobs", "anal", "cum", "horny", "orgasm", "xxx", "hentai", "milf",
   "onlyfans", "escort", "hooker", "prostitute", "incest", "pedo", "molest", "rape", "rapist", "kys", "retard", "retarded", "fag", "tranny",
-  "chink", "kike", "spic", "coon", "gago", "bobo", "tanga", "ulol", "puta", "pokpok", "kupal", "tarantado", "pakyu", "tite", "lastog", "engot", "slutty",
+  "chink", "kike", "spic", "coon", "damn", "wtf", "stfu", "fck", "fuk", "fcuk", "sh1t", "btch", "dik", "suicide", "nazi", "heil", "genocide", "gago", "bobo", "tanga", "ulol", "puta", "pokpok", "kupal", "tarantado", "pakyu", "tite", "lastog", "engot", "slutty",
 ]);
 
 /** "fuck" -> /f+u+c+k+/ so stretched words ("fuuuck") still match. */
@@ -112,4 +115,10 @@ export function validNickname(raw: string): Checked {
     return { ok: false, error: "That nickname isn't allowed. Pick another." };
   }
   return { ok: true, value: v };
+}
+
+/** Why this bio or hobbies text isn't allowed on a profile, or null when it is fine. Same rules as posts (no slurs, swearing, porn, threats, links, contact details). */
+export function checkProfileText(input: string): string | null {
+  const text = input.trim();
+  return text ? checkPostText(text) : null;
 }

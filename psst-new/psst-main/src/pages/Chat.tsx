@@ -68,7 +68,7 @@ export default function Chat({ giftRef }: { giftRef: string }) {
         <Avatar seed={t.data.partner} className="h-10 w-10" />
         <div className="min-w-0 flex-1">
           <p className="truncate font-semibold leading-tight">{t.data.partner}</p>
-          <p className="truncate text-xs text-ink/60">Identities stay hidden unless the sender chooses to reveal.</p>
+          <p className="truncate text-xs text-ink/70">Identities stay hidden unless the sender chooses to reveal.</p>
         </div>
         <div className="relative">
           <button type="button" aria-label="Conversation options" aria-expanded={menu} onClick={() => setMenu((m) => !m)} className="grid h-11 w-11 place-items-center rounded-full text-blush-700 hover:bg-blush-100"><DotsIcon /></button>
@@ -87,20 +87,20 @@ export default function Chat({ giftRef }: { giftRef: string }) {
       )}
 
       <div className="flex-1 space-y-2 overflow-y-auto py-4" role="log" aria-live="polite" aria-label="Messages">
-        {msgs.length === 0 && <p className="text-center text-xs text-ink/60">No messages yet. Say something kind.</p>}
+        {msgs.length === 0 && <p className="text-center text-xs text-ink/70">No messages yet. Say something kind.</p>}
         {msgs.map((m) => (
           <div key={m.id} className={`flex flex-col ${m.from === "me" ? "items-end" : "items-start"}`}>
-            <div className={`max-w-[80%] rounded-3xl px-4 py-2 text-sm ${m.from === "me" ? "rounded-br-md bg-blush-500 text-white" : "rounded-bl-md bg-blush-100"} ${m.deleted ? "italic opacity-70" : ""}`}>
+            <div className={`max-w-[80%] rounded-3xl px-4 py-2 text-sm ${m.from === "me" ? "rounded-br-md bg-blush-700 text-white" : "rounded-bl-md bg-blush-100"} ${m.deleted ? "italic opacity-70" : ""}`}>
               {m.deleted ? "Message deleted" : m.kind === "guess" ? `Guess: ${m.text}` : m.text}{m.reaction && <span className="ml-1">{m.reaction}</span>}
             </div>
-            <div className="mt-0.5 flex items-center gap-1 text-xs text-ink/50">
+            <div className="mt-0.5 flex items-center gap-1 text-xs text-ink/60">
               {fmt(m.time)}
               {!m.deleted && !closed && <button type="button" aria-label="React to message" className="min-h-8 rounded-full px-2 hover:bg-blush-100" onClick={() => react(m.id)}>♡</button>}
               {m.from === "me" && !m.deleted && <button type="button" aria-label="Delete my message" className="min-h-8 rounded-full px-2 hover:bg-blush-100" onClick={() => del(m.id)}>Delete</button>}
             </div>
           </div>
         ))}
-        {note && <p role="status" className="text-center text-xs text-ink/60">{note}</p>}
+        {note && <p role="status" className="text-center text-xs text-ink/70">{note}</p>}
         {err && <p role="alert" className="text-center text-xs font-medium text-red-700">{err}</p>}
         <div ref={endRef} />
       </div>
@@ -111,7 +111,7 @@ export default function Chat({ giftRef }: { giftRef: string }) {
           placeholder={closed ? (t.data.closed || localClosed ? "This conversation is closed" : "Open the gift first") : "Type a message…"}
           className="min-h-11 min-w-0 flex-1 bg-transparent px-4 text-base focus-visible:outline-none disabled:opacity-60" />
         <button type="submit" aria-label="Send" disabled={closed || !text.trim()}
-          className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-blush-500 text-white shadow-md shadow-blush-500/30 hover:bg-blush-700 disabled:opacity-40"><SendArrowIcon /></button>
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-blush-700 text-white shadow-md shadow-blush-700/25 hover:brightness-110 disabled:opacity-40"><SendArrowIcon /></button>
       </form>
 
       {action && (

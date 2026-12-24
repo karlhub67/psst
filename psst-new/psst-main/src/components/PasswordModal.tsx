@@ -62,7 +62,7 @@ export default function PasswordModal({ giftRef, onClose }: { giftRef: string; o
           <div className="flex items-center gap-3">
             {!locked && <Button type="submit" disabled={busy || !answer.trim()}>{busy ? "Checking…" : "Open"}</Button>}
             <Button variant="ghost" onClick={onClose}>{locked ? "Close" : "Cancel"}</Button>
-            {!locked && left !== null && <span className="ml-auto text-xs text-ink/60">{left} {left === 1 ? "try" : "tries"} left</span>}
+            {!locked && left !== null && <span className="ml-auto text-xs text-ink/70">{left} {left === 1 ? "try" : "tries"} left</span>}
           </div>
         </form>
       )}

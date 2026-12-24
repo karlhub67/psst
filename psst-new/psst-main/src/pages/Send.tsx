@@ -1,13 +1,19 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { GiftArt, designs, designName, type DesignId } from "../components/gifts";
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { GiftArt, designs, designKind, designName, type DesignId } from "../components/gifts";
+import QrArt from "../components/QrArt";
+import UltimateEditor from "../components/UltimateEditor";
+import GiftStage from "../components/GiftStage";
 import LetterWithSong from "../components/Letter";
 import { GiftIcon, GlobeIcon, LinkIcon, LockIcon, UserTagIcon } from "../components/icons";
 import SongSection, { clipOf, emptySong, type SongFields } from "../components/SongSection";
 import { Button, ButtonLink, Card, SelectField, TextArea, TextField, Toggle } from "../components/ui";
 import { categories } from "../lib/sample";
 import { api } from "../lib/api";
-import { clearDraft, loadDraft, saveDraft } from "../lib/draft";
+import { clearDraft, loadDraft, saveDraft, type DraftKind } from "../lib/draft";
+import { localSrc, ultimateItems } from "../lib/giftItems";
+import { discardUpload } from "../lib/media";
 import { songError, tokenize, validSocialUrl } from "../lib/validate";
+import { isUploading, newPage, pagesError, restorePages, toPayload, toSavedPages, toViewPages, type DraftPage, type UltimateExtra } from "../lib/ultimate";
 
 type Delivery = "link" | "user" | "search";
 type Form = {
@@ -26,7 +32,7 @@ const empty: Form = {
 const stepNames = ["Recipient", "Details", "Gift", "Message", "Send"];
 const MAX_MSG = 1500;
 
-function validate(step: number, f: Form, usePw: boolean): Record<string, string> {
+function validate(step: number, f: Form, pwOn: boolean, ultimate: boolean, pages: DraftPage[]): Record<string, string> {
   const e: Record<string, string> = {};
   if (step === 0) {
     if (!f.name.trim()) e.name = "Enter the recipient's name.";
@@ -37,15 +43,21 @@ function validate(step: number, f: Form, usePw: boolean): Record<string, string>
   if (step === 3) {
     const se = songError(f.songUrl, f.songStart, f.songEnd);
     if (se) e.song = se;
-    if (!f.message.trim()) e.message = "Write your message.";
-    if (f.message.length > MAX_MSG) e.message = `Keep it under ${MAX_MSG} characters.`;
-    if (usePw) {
+    if (ultimate) {
+      const pe = pagesError(pages);
+      if (pe) e.pages = pe;
+    } else {
+      if (!f.message.trim()) e.message = "Write your message.";
+      if (f.message.length > MAX_MSG) e.message = `Keep it under ${MAX_MSG} characters.`;
+    }
+  }
+  if (step === 4) {
+    // Public gifts always need a password (anyone can find them). Private and link-only gifts can have one if the sender wants.
+    if (pwOn) {
       if (!f.pwType.trim()) e.pwType = "Say what kind of password it is.";
       if (!f.pwHint.trim()) e.pwHint = "Add a hint so they can work it out.";
       if (!/[\p{L}\p{N}]/u.test(f.pwAnswer)) e.pwAnswer = "The answer needs at least one letter or number.";
     }
-  }
-  if (step === 4) {
     if (f.delivery === "user" && !/^[a-z0-9_]{3,20}$/.test(f.username)) e.username = "Enter their exact username.";
     if (f.delivery === "search" && tokenize(f.description + " " + f.hobbies + " " + f.name).filter((t) => t.length >= 3).length === 0)
       e.delivery = "Add a 3+ letter keyword (name, hobbies or description).";
@@ -57,31 +69,58 @@ function validate(step: number, f: Form, usePw: boolean): Record<string, string>
 const wideQuery = "(min-width: 768px)";
 const useWide = () => useSyncExternalStore((cb) => { const m = window.matchMedia(wideQuery); m.addEventListener("change", cb); return () => m.removeEventListener("change", cb); }, () => window.matchMedia(wideQuery).matches, () => false);
 
-export default function Send() {
+export default function Send({ ultimate = false }: { ultimate?: boolean }) {
   // A half-written gift comes back where you left it (kept on this device; the password answer is never saved).
-  const [saved] = useState(() => loadDraft<Partial<Form>>());
+  // An Ultimate Gift has its own draft too: its words and settings are kept here, and its photos, videos and voice notes in this browser's storage (see draftMedia.ts).
+  const kind: DraftKind = ultimate ? "ultimate" : "gift";
+  const [saved] = useState(() => loadDraft<Partial<Form>, UltimateExtra>(kind));
   const [restored, setRestored] = useState(!!saved);
   const [step, setStep] = useState(() => (saved && saved.step >= 0 && saved.step <= 4 ? saved.step : 0));
   const [f, setF] = useState<Form>(() => ({ ...empty, ...(saved?.f ?? {}), pwAnswer: "", agree: false, delivery: (["link", "user", "search"] as Delivery[]).includes(saved?.f?.delivery as Delivery) ? (saved?.f?.delivery as Delivery) : "link" }));
   const [errs, setErrs] = useState<Record<string, string>>({});
   const [done, setDone] = useState<null | { recipientPath: string | null; senderPath: string }>(null);
+  const [pages, setPages] = useState<DraftPage[]>(() => [newPage(0), newPage(1)]);
+  const [preview, setPreview] = useState(false);
+  const [coverTheme, setCoverTheme] = useState(() => (typeof saved?.x?.coverTheme === "number" ? saved.x.coverTheme : 0)); // Ultimate Gift: the first page's title and words are the gift's title and message
+  const [end, setEnd] = useState(() => ({ title: String(saved?.x?.end?.title ?? "").slice(0, 60), text: String(saved?.x?.end?.text ?? "").slice(0, 200), theme: typeof saved?.x?.end?.theme === "number" ? saved.x.end.theme : 3 })); // Ultimate Gift: the last page
+  const [loaded, setLoaded] = useState(!(ultimate && saved?.x)); // false while a saved Ultimate Gift's files are coming back from this browser's storage
+  const [lost, setLost] = useState(0);
+  useEffect(() => {
+    if (!ultimate || !saved?.x) return;
+    let off = false;
+    void restorePages(saved.x.pages).then((r) => { if (off) return; setPages(r.pages); setLost(r.lost); setLoaded(true); });
+    return () => { off = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [busy, setBusy] = useState(false);
   const [sendErr, setSendErr] = useState("");
   const [usePw, setUsePw] = useState(() => !!saved?.usePw);
+  const pwOn = f.delivery === "search" || usePw;
   useEffect(() => {
-    if (done) return;
+    if (done || !loaded) return;
     const { pwAnswer: _a, agree: _g, ...keep } = f;
     const blank = !Object.entries(keep).some(([k, v]) => typeof v === "string" && v.trim() && v !== (empty as Record<string, unknown>)[k]);
-    if (blank && step === 0) clearDraft(); else saveDraft(keep, step, usePw);
-  }, [f, step, usePw, done]);
-  const startOver = () => { clearDraft(); setF(empty); setUsePw(false); setStep(0); setErrs({}); setRestored(false); };
+    const pagesBlank = !ultimate || pages.every((p) => !p.text.trim() && p.media.length === 0);
+    if (blank && pagesBlank && step === 0) clearDraft(kind);
+    else saveDraft(keep, step, usePw, kind, ultimate ? ({ pages: toSavedPages(pages), coverTheme, end } satisfies UltimateExtra) : undefined);
+  }, [f, step, usePw, done, ultimate, kind, loaded, pages, coverTheme, end]);
+  const startOver = () => {
+    if (ultimate) pages.forEach((p) => p.media.forEach((m) => { URL.revokeObjectURL(m.url); if (m.id) void discardUpload(m.id); }));
+    clearDraft(kind); setPages([newPage(0), newPage(1)]); setCoverTheme(0); setEnd({ title: "", text: "", theme: 3 }); setLost(0); setF(empty); setUsePw(false); setStep(0); setErrs({}); setRestored(false);
+  };
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((p) => ({ ...p, [k]: v }));
   const wide = useWide();
   const clip = clipOf(f);
-  const letter = <LetterWithSong preview data={{ title: f.title, message: f.message, hint: f.hint, category: f.category }} song={clip} />;
+  const letter = ultimate ? null : <LetterWithSong preview data={{ title: f.title, message: f.message, hint: f.hint, category: f.category }} song={clip} />;
+
+  // What the preview's gift box holds: fixed when the preview opens (the editor is behind it, so nothing changes meanwhile).
+  const previewItems = useMemo(
+    () => (preview ? ultimateItems({ title: f.title, message: f.message, hint: f.hint, category: f.category, song: clip, pages: toViewPages(pages), end }, localSrc) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [preview]);
 
   const next = async () => {
-    const e = validate(step, f, usePw);
+    const e = validate(step, f, pwOn, ultimate, pages);
     setErrs(e);
     if (Object.keys(e).length) return;
     if (step !== 4) { setStep(step + 1); return; }
@@ -89,8 +128,8 @@ export default function Send() {
     try {
       const { pwType, pwHint, pwAnswer, songUrl: _u, songStart: _s, songEnd: _e, songTitle: _t, songCover: _c, ...rest } = f;
       const song = clip ?? undefined;
-      setDone(await api("/api/gifts", { method: "POST", body: { ...rest, ...(usePw ? { pwType, pwHint, pwAnswer } : {}), ...(song ? { song } : {}) } }));
-      clearDraft();
+      setDone(await api("/api/gifts", { method: "POST", body: { ...rest, ...(ultimate ? { kind: "ultimate", pages: toPayload(pages), cover: { theme: coverTheme }, end: { title: end.title.trim(), text: end.text.trim(), theme: end.theme } } : {}), ...(pwOn ? { pwType, pwHint, pwAnswer } : {}), ...(song ? { song } : {}) } }));
+      clearDraft(kind);
     } catch (x) { setSendErr(x instanceof Error ? x.message : "Something went wrong."); }
     finally { setBusy(false); }
   };
@@ -108,7 +147,7 @@ export default function Send() {
           <GiftArt design={f.design} className="a-float mx-auto h-40 w-40" />
           <h1 className="mt-2 font-display text-3xl text-blush-700">Wrapped!</h1>
           {!done.recipientPath && <p className="mt-2 text-sm text-ink/75">Sent to their inbox.</p>}
-          {usePw && <p className="mt-2 text-sm text-ink/75">Tell them the password answer.</p>}
+          {pwOn && <p className="mt-2 text-sm text-ink/75">Tell them the password answer.</p>}
           <div className="mt-4 space-y-4 text-left">
             {rows.map((r) => (
               <div key={r.label} className="rounded-2xl bg-lilac-100 p-3">
@@ -119,6 +158,13 @@ export default function Send() {
               </div>
             ))}
           </div>
+          {done.recipientPath && (
+            <div className="mt-5 rounded-2xl bg-blush-50 p-3">
+              <p className="mb-2 text-sm font-semibold">QR code</p>
+              <QrArt link={full(done.recipientPath)} defaultStyle={designKind(f.design) === "box" ? "gift" : "card"} />
+              {pwOn && <p className="mt-2 text-xs text-ink/70">Whoever scans it still needs the password.</p>}
+            </div>
+          )}
           <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:justify-center">
             <ButtonLink to={done.senderPath}>My page</ButtonLink>
             <Button variant="outline" onClick={() => { startOver(); setDone(null); }}>Another</Button>
@@ -131,18 +177,18 @@ export default function Send() {
   return (
     <div className="mx-auto grid max-w-5xl gap-8 px-4 py-8 md:grid-cols-[1fr_20rem]">
       <div>
-        <h1 className="flex items-center gap-2 font-display text-3xl text-blush-700"><GiftIcon className="h-8 w-8" />Send a secret</h1>
+        <h1 className="flex items-center gap-2 font-display text-3xl text-blush-700"><GiftIcon className="h-8 w-8" />{ultimate ? "Ultimate Gift" : "Send a secret"}</h1>
         {restored && (
           <div role="status" className="a-slide mt-3 flex items-center justify-between gap-3 rounded-2xl bg-lilac-100 px-4 py-2 text-sm">
-            <span>Draft restored</span>
+            <span>Draft restored{lost > 0 ? `. ${lost} ${lost === 1 ? "file" : "files"} couldn't be brought back, so add ${lost === 1 ? "it" : "them"} again.` : ""}</span>
             <button type="button" onClick={startOver} className="font-semibold text-blush-700 underline">Start over</button>
           </div>
         )}
         <ol className="mt-5 flex justify-between gap-1" aria-label="Progress">
           {stepNames.map((s, i) => (
             <li key={s} aria-current={i === step ? "step" : undefined} className="flex flex-1 flex-col items-center gap-1 text-center text-xs">
-              <span className={`grid h-8 w-8 place-items-center rounded-full border-2 font-bold ${i <= step ? "border-blush-500 bg-blush-500 text-white" : "border-blush-300 bg-white text-blush-700"}`}>{i + 1}</span>
-              <span className={i === step ? "font-semibold" : "text-ink/60"}>{s}</span>
+              <span className={`grid h-8 w-8 place-items-center rounded-full border-2 font-bold ${i <= step ? "border-blush-700 bg-blush-700 text-white" : "border-blush-300 bg-white text-blush-700"}`}>{i + 1}</span>
+              <span className={i === step ? "font-semibold" : "text-ink/70"}>{s}</span>
             </li>
           ))}
         </ol>
@@ -175,35 +221,36 @@ export default function Send() {
               </div>
             </>)}
             {step === 3 && (<>
-              <h2 className="font-display text-2xl">Your message</h2>
-              <TextField label="Title" optional value={f.title} onChange={(e) => set("title", e.target.value)} maxLength={60} />
+              <h2 className="font-display text-2xl">{ultimate ? "Your pages" : "Your message"}</h2>
+              {!ultimate && <TextField label="Title" optional value={f.title} onChange={(e) => set("title", e.target.value)} maxLength={60} />}
               <SelectField label="Category" optional value={f.category} onChange={(e) => set("category", e.target.value)}>
                 {categories.map((c) => <option key={c}>{c}</option>)}
               </SelectField>
+              {ultimate ? (<>
+                <TextField label="Clue" optional value={f.hint} onChange={(e) => set("hint", e.target.value)} maxLength={120} placeholder="e.g. We sit near each other in class" />
+                <UltimateEditor pages={pages} setPages={setPages} error={errs.pages}
+                  cover={{ title: f.title, text: f.message, theme: coverTheme }} setCover={(c) => { set("title", c.title); set("message", c.text); setCoverTheme(c.theme); }}
+                  end={end} setEnd={setEnd} />
+                <SongSection value={f} onChange={(patch) => setF((p) => ({ ...p, ...patch }))} error={errs.song} />
+                <Button variant="outline" className="w-full" onClick={() => setPreview(true)} disabled={pages.every((p) => !p.text.trim() && p.media.length === 0)}>Preview it</Button>
+              </>) : (<>
               <TextArea label="Message" value={f.message} onChange={(e) => set("message", e.target.value)} error={errs.message} maxLength={MAX_MSG + 200}
                 hint={`${f.message.length}/${MAX_MSG} characters`} placeholder="Write from the heart…" />
               <TextField label="Clue" optional value={f.hint} onChange={(e) => set("hint", e.target.value)} maxLength={120} placeholder="e.g. We sit near each other in class" />
               <SongSection value={f} onChange={(patch) => setF((p) => ({ ...p, ...patch }))} error={errs.song} />
-              <div className="rounded-2xl border-2 border-blush-100 p-3">
-                <Toggle label="Password" checked={usePw} onChange={setUsePw} />
-                {usePw && (
-                  <div className="mt-3 space-y-3">
-                    <TextField label="Type" value={f.pwType} onChange={(e) => set("pwType", e.target.value)} error={errs.pwType} maxLength={40} placeholder='e.g. "Your birthday!" or "Hobbies"' />
-                    <TextField label="Hint" value={f.pwHint} onChange={(e) => set("pwHint", e.target.value)} error={errs.pwHint} maxLength={120} placeholder="e.g. You always do this every morning" />
-                    <TextField label="Answer" name="gift_secret_answer" value={f.pwAnswer} onChange={(e) => set("pwAnswer", e.target.value)} error={errs.pwAnswer} maxLength={80} autoComplete="new-password" hint="Not case sensitive" />
-                  </div>
-                )}
-              </div>
+              </>)}
             </>)}
             {step === 4 && (<>
               <h2 className="font-display text-2xl">Send</h2>
               <div className="rounded-2xl bg-blush-50 p-4 text-center">
                 <GiftArt design={f.design} className="mx-auto h-24 w-24" />
-                <p className="text-xs text-ink/60">{designName(f.design)} for <strong>{f.name || "…"}</strong> · {f.category}</p>
+                <p className="text-xs text-ink/70">{designName(f.design)} for <strong>{f.name || "…"}</strong> · {f.category}</p>
                 {f.title && <p className="mt-1 font-display text-lg">{f.title}</p>}
-                <p className="mt-2 whitespace-pre-wrap font-script text-sm">{f.message.slice(0, 220)}{f.message.length > 220 ? "…" : ""}</p>
+                {ultimate
+                  ? <p className="mt-2 text-sm text-ink/80">{pages.length} pages · {(() => { const n = pages.reduce((c, p) => c + p.media.length, 0); return `${n} ${n === 1 ? "file" : "files"}`; })()}</p>
+                  : <p className="mt-2 whitespace-pre-wrap font-script text-sm">{f.message.slice(0, 220)}{f.message.length > 220 ? "…" : ""}</p>}
                 {f.hint && <p className="mt-2 text-xs italic text-ink/70">{f.hint}</p>}
-                {usePw && <p className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-blush-700"><LockIcon className="h-4 w-4" /> Password: {f.pwType}</p>}
+                {pwOn && f.pwType && <p className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-blush-700"><LockIcon className="h-4 w-4" /> Password: {f.pwType}</p>}
               </div>
               <fieldset>
                 <legend className="sr-only">Who can open it</legend>
@@ -223,6 +270,21 @@ export default function Send() {
                 </div>
                 {errs.delivery && <p role="alert" className="mt-2 text-xs font-medium text-red-700">{errs.delivery}</p>}
               </fieldset>
+              <div className="rounded-2xl border-2 border-blush-100 p-3">
+                {f.delivery === "search" ? (
+                  <div>
+                    <p className="flex items-center gap-1 text-sm font-semibold"><LockIcon className="h-4 w-4" />Password (required)</p>
+                    <p className="mt-1 text-xs text-ink/70">Anyone can find a public gift, so only people who know the answer can open it.</p>
+                  </div>
+                ) : <Toggle label="Password" checked={usePw} onChange={setUsePw} hint="Optional. Not needed for private or link-only gifts." />}
+                {pwOn && (
+                  <div className="mt-3 space-y-3">
+                    <TextField label="Type" value={f.pwType} onChange={(e) => set("pwType", e.target.value)} error={errs.pwType} maxLength={40} placeholder='e.g. "Your birthday!" or "Hobbies"' />
+                    <TextField label="Hint" value={f.pwHint} onChange={(e) => set("pwHint", e.target.value)} error={errs.pwHint} maxLength={120} placeholder="e.g. You always do this every morning" />
+                    <TextField label="Answer" name="gift_secret_answer" value={f.pwAnswer} onChange={(e) => set("pwAnswer", e.target.value)} error={errs.pwAnswer} maxLength={80} autoComplete="new-password" hint="Not case sensitive" />
+                  </div>
+                )}
+              </div>
               {f.delivery === "user" && <TextField label="Their username" value={f.username} onChange={(e) => set("username", e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 20))} error={errs.username} autoCapitalize="none" autoComplete="off" spellCheck={false} />}
               <div>
                 <label className="flex items-start gap-3 text-sm">
@@ -235,16 +297,22 @@ export default function Send() {
           </div>
           <div className="mt-6 flex justify-between gap-3">
             <Button variant="ghost" onClick={back} disabled={step === 0}>Back</Button>
-            <Button onClick={next} disabled={busy}>{busy ? "…" : step === 4 ? "Send" : "Next"}</Button>
+            <Button onClick={next} disabled={busy || (ultimate && step === 3 && isUploading(pages))}>{busy ? "…" : step === 4 ? "Send" : ultimate && step === 3 && isUploading(pages) ? "Uploading…" : "Next"}</Button>
           </div>
         </Card>
-        {!wide && step === 3 && <div className="a-fade mt-6">{letter}</div>}
+        {!wide && step === 3 && letter && <div className="a-fade mt-6">{letter}</div>}
+        {preview && (
+          <div className="fixed inset-0 z-[70]" style={{ background: "var(--color-cream)" }}>
+            <GiftStage design={f.design} heading="Preview" song={clip} closeLabel="Back to editing" onClose={() => setPreview(false)} onStart={() => undefined} onFail={() => setPreview(false)}
+              items={previewItems} />
+          </div>
+        )}
         <div className="mt-4">{sendErr && <p role="alert" className="text-sm font-medium text-red-700">{sendErr}</p>}</div>
       </div>
 
       {wide && (
         <aside className="sticky top-4 self-start text-center">
-          {step === 3 ? letter : <GiftArt design={f.design} className="a-float mx-auto h-48 w-48 drop-shadow-lg" />}
+          {step === 3 && letter ? letter : <GiftArt design={f.design} className="a-float mx-auto h-48 w-48 drop-shadow-lg" />}
         </aside>
       )}
     </div>

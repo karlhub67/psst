@@ -134,3 +134,22 @@ export const ArrowUpIcon = (p: P) => (
 export const ArrowDownIcon = (p: P) => (
   <Svg {...p}><path d="M12 5v14" /><path d="M6.5 13.5 12 19l5.5-5.5" /></Svg>
 );
+
+export const ImageIcon = (p: P) => (
+  <Svg {...p}><rect x="3" y="4" width="18" height="16" rx="3" /><circle cx="9" cy="10" r="1.8" /><path d="M21 16l-5-5-8 9" /></Svg>
+);
+export const VideoIcon = (p: P) => (
+  <Svg {...p}><rect x="3" y="6" width="13" height="12" rx="3" /><path d="M16 10.5l5-3v9l-5-3z" /></Svg>
+);
+export const MicIcon = (p: P) => (
+  <Svg {...p}><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></Svg>
+);
+export const StopIcon = (p: P) => (
+  <Svg {...p}><rect x="6" y="6" width="12" height="12" rx="2" /></Svg>
+);
+export const QrIcon = (p: P) => (
+  <Svg {...p}><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><path d="M14 14h3v3h-3zM20 14v3M14 20h3M20 20h1" /></Svg>
+);
+export const UsersIcon = (p: P) => (
+  <Svg {...p}><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20c.5-3.6 3-5.5 6.5-5.5s6 1.9 6.5 5.5M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.8c1.8.6 3.1 2.2 3.5 5.2" /></Svg>
+);

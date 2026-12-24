@@ -19,6 +19,7 @@ export const SCHEMA: string[] = [
   `CREATE INDEX IF NOT EXISTS gifts_sender ON gifts(sender_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS gifts_recipient ON gifts(recipient_user_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS gifts_claim ON gifts(claim_hash)`,
+  `CREATE TABLE IF NOT EXISTS gift_links (h TEXT PRIMARY KEY, gift_id TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS gift_keywords (gift_id TEXT NOT NULL, h TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS kw_h ON gift_keywords(h)`,
   // Search index v2 (migrations/0002_search_index.sql). kind: 'w' = whole word, 'p' = prefix (3+ letters).
@@ -80,6 +81,21 @@ export const SCHEMA: string[] = [
   `CREATE INDEX IF NOT EXISTS story_comments_user ON story_comments(user_id)`,
   `CREATE TABLE IF NOT EXISTS story_reports (
     story_id TEXT NOT NULL, who TEXT NOT NULL, reason TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (story_id, who))`,
+  // ---- migrations/0006_social_media.sql ----
+  // Follows: one row per (follower, followed person). The primary key makes a double follow impossible.
+  `CREATE TABLE IF NOT EXISTS follows (follower_id TEXT NOT NULL, followee_id TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (follower_id, followee_id))`,
+  `CREATE INDEX IF NOT EXISTS follows_followee ON follows(followee_id, created_at)`,
+  // Ultimate Gift media (photos, videos, voice recordings). D1 has no big-file storage, so every file is cut into base64 chunks
+  // (about 500 KB each) in media_chunks. gift_id stays NULL until the gift is created (upload first, attach on send).
+  `CREATE TABLE IF NOT EXISTS media (
+    id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, gift_id TEXT, kind TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL,
+    chunks INTEGER NOT NULL, got INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS media_gift ON media(gift_id)`,
+  `CREATE INDEX IF NOT EXISTS media_owner ON media(owner_id, created_at)`,
+  `CREATE TABLE IF NOT EXISTS media_chunks (media_id TEXT NOT NULL, n INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (media_id, n))`,
+  // ---- migrations/0007_owner.sql ----
+  // One row per pending owner login: a keyed hash of the emailed 6-digit code (never the code), a try counter and an expiry.
+  `CREATE TABLE IF NOT EXISTS owner_otp (ticket_hash TEXT PRIMARY KEY, code_hash TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL)`,
 ];
 
 /**
@@ -88,8 +104,20 @@ export const SCHEMA: string[] = [
  */
 export const COLUMNS: { table: string; column: string; ddl: string }[] = [
   { table: "users", column: "profile_enc", ddl: "ALTER TABLE users ADD COLUMN profile_enc TEXT NOT NULL DEFAULT ''" },
+  // Profile photo and cover photo: small JPEGs (resized in the browser) kept as base64, shown only to their owner. photo_v changes on every edit.
+  { table: "users", column: "avatar_b64", ddl: "ALTER TABLE users ADD COLUMN avatar_b64 TEXT NOT NULL DEFAULT ''" },
+  { table: "users", column: "cover_b64", ddl: "ALTER TABLE users ADD COLUMN cover_b64 TEXT NOT NULL DEFAULT ''" },
+  { table: "users", column: "photo_v", ddl: "ALTER TABLE users ADD COLUMN photo_v INTEGER NOT NULL DEFAULT 0" },
   { table: "gifts", column: "pw_type_enc", ddl: "ALTER TABLE gifts ADD COLUMN pw_type_enc TEXT NOT NULL DEFAULT ''" },
   { table: "gifts", column: "pw_hint_enc", ddl: "ALTER TABLE gifts ADD COLUMN pw_hint_enc TEXT NOT NULL DEFAULT ''" },
   { table: "gifts", column: "pw_hash", ddl: "ALTER TABLE gifts ADD COLUMN pw_hash TEXT NOT NULL DEFAULT ''" },
   { table: "gifts", column: "pw_salt", ddl: "ALTER TABLE gifts ADD COLUMN pw_salt TEXT NOT NULL DEFAULT ''" },
+  // ---- migrations/0006_social_media.sql ----
+  // kind: 'card' (a Confession / Gift) or 'ultimate' (an Ultimate Gift). pages_enc: AES-GCM JSON of an Ultimate Gift's pages.
+  { table: "gifts", column: "kind", ddl: "ALTER TABLE gifts ADD COLUMN kind TEXT NOT NULL DEFAULT 'card'" },
+  { table: "gifts", column: "intro", ddl: "ALTER TABLE gifts ADD COLUMN intro TEXT NOT NULL DEFAULT ''" },
+  { table: "gifts", column: "pages_enc", ddl: "ALTER TABLE gifts ADD COLUMN pages_enc TEXT NOT NULL DEFAULT ''" },
+  // Time of the last edit (0 = never edited). Shown as "Edited" next to the nickname.
+  { table: "posts", column: "edited_at", ddl: "ALTER TABLE posts ADD COLUMN edited_at INTEGER NOT NULL DEFAULT 0" },
+  { table: "stories", column: "edited_at", ddl: "ALTER TABLE stories ADD COLUMN edited_at INTEGER NOT NULL DEFAULT 0" },
 ];

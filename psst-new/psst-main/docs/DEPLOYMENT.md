@@ -20,6 +20,26 @@ Cloudflare dashboard -> Workers & Pages -> Create application -> Import a reposi
 - If the D1 database wasn't created automatically: Storage & databases -> D1 -> Create `psst-db`, then add
   `"database_id": "<its id>"` to the `d1_databases` entry in `wrangler.jsonc` and push.
 
+## Owner account (optional)
+The owner logs in on the normal Log In page, then types a 6-digit code that is emailed to them. After that, Settings shows an
+**Owner** section with every gift ever sent, and any of them can be edited (title, message, hint, category, design, the words of each
+Ultimate Gift page). Photos, videos, voice notes and the song can't be changed. Nothing about the owner is stored in the repo: it all
+comes from four Worker secrets (Worker -> Settings -> Variables and Secrets, type: Secret, then redeploy):
+
+| Secret | What it is |
+| --- | --- |
+| `OWNER_USERNAME` | The owner's username. Nobody else can register it. |
+| `OWNER_PASSWORD` | The owner's password, 10+ characters. Use something that is not the username. |
+| `OWNER_EMAIL` | Where the code is sent. It is never sent to the browser. |
+| `RESEND_API_KEY` | A free key from resend.com, used to send the code. |
+
+With a fresh Resend account and no domain, Resend only delivers to the email you signed up to Resend with, from `onboarding@resend.dev`.
+So sign up to Resend with the same address as `OWNER_EMAIL`. To send from your own domain, verify it in Resend and add the secret
+`MAIL_FROM` (for example `Psst! <no-reply@yourdomain.com>`).
+If any of the four is missing, the owner login simply doesn't exist (it never skips the email step). Owner logins last 12 hours,
+a code works once for 10 minutes with 5 tries, and the owner account can't be deleted or recovered with a recovery code.
+The owner can read the text of every gift, so keep the password and the email account private.
+
 ## Test it
 1. Open the site, Register (save the recovery code), Send a Secret to yourself using "A registered Psst! user", then open Inbox.
 2. Send a gift with a private link, open that link in a private tab, open the gift and reply. Your "private page" link shows the reply.

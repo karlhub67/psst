@@ -36,6 +36,19 @@ function Login() {
   const [busy, setBusy] = useState(false);
   const [recover, setRecover] = useState(false);
   const [newCode, setNewCode] = useState("");
+  const [ticket, setTicket] = useState(""); // set when the account needs a second step: a code that was emailed
+  const verify = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const code = String(new FormData(e.currentTarget).get("code") ?? "").trim();
+    if (!/^\d{6}$/.test(code)) return setErr("Enter the 6-digit code.");
+    setBusy(true); setErr("");
+    try {
+      await api("/api/auth/owner/verify", { method: "POST", body: { ticket, code } });
+      await refreshMe();
+      after.go();
+    } catch (x) { setErr(x instanceof Error ? x.message : "Something went wrong."); }
+    finally { setBusy(false); }
+  };
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const d = new FormData(e.currentTarget);
@@ -48,13 +61,26 @@ function Login() {
         const r = await api<{ recoveryCode: string }>("/api/auth/recover", { method: "POST", body: { username: u, code: String(d.get("c") ?? ""), password: p } });
         setNewCode(r.recoveryCode);
       } else {
-        await api("/api/auth/login", { method: "POST", body: { username: u, password: p } });
+        const r = await api<{ needCode?: boolean; ticket?: string }>("/api/auth/login", { method: "POST", body: { username: u, password: p } });
+        if (r.needCode && r.ticket) { setTicket(r.ticket); return; }
       }
       await refreshMe();
       if (!recover) after.go();
     } catch (x) { setErr(x instanceof Error ? x.message : "Something went wrong."); }
     finally { setBusy(false); }
   };
+  if (ticket)
+    return (
+      <Card>
+        <h1 className="font-display text-3xl text-blush-700">Check your email</h1>
+        <p className="mt-2 text-sm text-ink/70">Enter the 6-digit code we just sent you. It works for 10 minutes.</p>
+        <form onSubmit={verify} className="mt-5 space-y-4" noValidate>
+          <TextField label="Verification code" name="code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} error={err} />
+          <Button type="submit" className="w-full" disabled={busy}>{busy ? "Please wait…" : "Verify"}</Button>
+        </form>
+        <p className="mt-4 text-sm"><button type="button" onClick={() => { setTicket(""); setErr(""); }} className="font-semibold text-blush-700 underline">Back to log in</button></p>
+      </Card>
+    );
   if (newCode)
     return (
       <Card>
@@ -131,7 +157,7 @@ function Register() {
         <TextField label="Nickname" value={f.displayName} onChange={(e) => set("displayName", e.target.value)} error={errs.displayName} maxLength={20} hint="8-20 characters" />
         <TextField label="Password" type="password" value={f.password} onChange={(e) => set("password", e.target.value)} error={errs.password} autoComplete="new-password" hint="10+ characters" />
         <fieldset className="space-y-3 rounded-2xl border border-blush-100 p-4">
-          <legend className="px-1 text-sm font-semibold">Social profiles <span className="font-normal text-ink/60">(optional)</span></legend>
+          <legend className="px-1 text-sm font-semibold">Social profiles <span className="font-normal text-ink/70">(optional)</span></legend>
                     <TextField label="Facebook profile URL" optional value={f.facebook} onChange={(e) => set("facebook", e.target.value)} error={errs.facebook} inputMode="url" placeholder="https://facebook.com/…" />
           <TextField label="Instagram profile URL" optional value={f.instagram} onChange={(e) => set("instagram", e.target.value)} error={errs.instagram} inputMode="url" placeholder="https://instagram.com/…" />
           <TextField label="TikTok profile URL" optional value={f.tiktok} onChange={(e) => set("tiktok", e.target.value)} error={errs.tiktok} inputMode="url" placeholder="https://tiktok.com/@…" />
